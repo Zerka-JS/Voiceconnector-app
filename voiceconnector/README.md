@@ -93,6 +93,19 @@ sur son insert (désactivable dans ⚙ → Options).
 pour la découvrir ; `--demo --host flstudio` (ou `apo`, `none`) montre les autres moteurs
 d'effets, et `--demo --mode b` le mode autonome. La démo « voit » FL Studio, Discord et OBS.
 
+## Interface Pulse
+
+L'écran principal reprend l'interface de **Pulse** (noir et blanc, police à chasse fixe), branchée sur
+les moteurs de VoiceConnector. Onglets : **TABLEAU DE BORD** (entrées, effets, journal), **PATCHBAY**
+(on tire un câble d'une entrée vers une sortie ; un clic sur un câble le coupe), **MIXEUR**, **MATRICE**,
+**EFFETS** et **CONSOLE** (la console d'origine, avec tous ses réglages). Menu contextuel (clic droit)
+sur une entrée, un câble ou une sortie ; presets (SAUVER / CHARGER) ; bouton REDÉMARRER MOTEUR ; MUTE TOUT.
+En mode autonome (sans Voicemeeter), Patchbay et Matrice disparaissent (pas de bus) ainsi que les presets.
+
+`--ui console` rouvre directement la console d'origine, `--ui pulse` revient à Pulse (le choix est
+enregistré dans `config.json` : `ui.view`). Les onglets Appareils et OSC de Pulse n'existent pas ici :
+les réglages de VoiceConnector (⚙ RÉGLAGES) les remplacent.
+
 ## Deux modes, thèmes, Studio et mode musical
 
 La console est une seule interface : une rangée de strips (cartes sombres aux coins arrondis) et le panneau
@@ -433,6 +446,7 @@ voiceconnector/
 │   ├── fl_sync.py / fl_service.py  synchronisation du mixer de FL Studio (MIDI virtuel)
 │   ├── detect_service.py   détection en tâche de fond
 │   ├── mixer_model.py      paramètres et niveaux de la console (sans Qt)
+│   ├── pulse_model.py      logique de l'interface Pulse (sans Qt) : onglets, câbles, presets, menus
 │   └── demo.py             moteurs simulés (--demo, --selftest)
 ├── ui/                     fenêtre, strips, master, knob/fader/VU dessinés, dialogues
 │   ├── main_window.py      fenêtre principale (applique les décisions du coordinateur)
@@ -440,6 +454,8 @@ voiceconnector/
 │   ├── action_bar.py       barre d'actions (mode, logiciel, Studio, Mode musical)
 │   ├── strip_widget.py / master_widget.py  une strip (carte sombre) ; le Master (casque, musique, VU)
 │   ├── media_widget.py     le lecteur de musique du Master
+│   ├── pulse_view.py       l'interface Pulse (écran principal) ; pulse_pages.py : ses pages ;
+│   │                       pulse_widgets.py : VU, curseurs, patchbay ; pulse_style.py : son thème
 │   ├── studio_window.py    la fenêtre Studio (transport, channel rack, playlist)
 │   └── wide_pan.py, backdrops.py  panoramique large, décors des thèmes globaux
 ├── assets/                 logo et icône VoiceConnector, police Inter, pont Lua, script MIDI de FL Studio

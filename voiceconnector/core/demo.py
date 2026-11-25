@@ -21,8 +21,8 @@ from core.effects import HOST_REAPER, EffectsHost, samples_to_ms
 from core.layout_manager import FULL_CAPS, StripInfo
 from core.reaper_ctrl import AudioDevice, FxInfo, TrackInfo, track_latency_samples
 from core.voicemeeter_ctrl import (DEFAULT_ROUTING, SILENCE_DB, MixerLevels, MixerParams,
-                                   StripParams, clamp_eq, clamp_knob, clamp_pad, edition, pad_modes,
-                                   strip_map)
+                                   StripParams, clamp_eq, clamp_knob, clamp_pad, clamp_gain, edition,
+                                   pad_modes, strip_map)
 
 DEMO_FX = {
     0: ["VST3: Pro-G (FabFilter)", "VST3: Pro-Q 4 (FabFilter)", "VST3: Pro-C 3 (FabFilter)",
@@ -45,6 +45,7 @@ class DemoVoicemeeter(QObject):
     params_changed = Signal(object)
     levels_changed = Signal(object)
     connection_changed = Signal(bool)
+    restarts = 0            # nombre de « Redémarrer moteur » demandés (interface Pulse)
 
     def __init__(self, cfg: dict, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -168,8 +169,28 @@ class DemoVoicemeeter(QObject):
         if eq is not None and 0 <= band < 3:
             self._update(strip, eq=tuple(clamp_eq(db) if i == band else v for i, v in enumerate(eq)))
 
+    def restart_engine(self) -> None:
+        self.restarts += 1
+
     def apply_state(self, state: dict) -> None:
-        pass
+        """Applique gains, muets et routes d'un état enregistré (presets de l'interface Pulse)."""
+        for index, saved in enumerate(list(state.get("strips") or [])[:len(self._strips)]):
+            if not isinstance(saved, dict):
+                continue
+            current = self._strips[index]
+            changes = {}
+            if "gain" in saved:
+                changes["gain"] = clamp_gain(float(saved["gain"]))
+            if "mute" in saved:
+                changes["mute"] = bool(saved["mute"])
+            if isinstance(saved.get("routes"), (list, tuple)):
+                routes = [bool(r) for r in saved["routes"]][:len(current.routes)]
+                routes += list(current.routes[len(routes):])
+                changes["routes"] = tuple(routes)
+            self._strips[index] = replace(current, **changes)
+        if "headphone_db" in state:
+            self._headphone = clamp_gain(float(state["headphone_db"]))
+        self._emit_params()
 
     def _update(self, strip: int, **changes) -> None:
         self._strips[strip] = replace(self._strips[strip], **changes)

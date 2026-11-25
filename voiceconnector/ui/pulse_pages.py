@@ -1,0 +1,691 @@
+"""
+Pages de l'interface Pulse : Tableau de bord, Patchbay, Mixeur, Matrice, Effets.
+
+Chaque page reçoit le contexte de la console (noms, sorties, capacités du moteur) quand les tranches
+sont (re)créées, puis les paramètres et les niveaux des moteurs. Les actions de l'utilisateur
+repartent vers `ctl` (la vue Pulse), qui les envoie au moteur et les écrit dans le journal.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QPixmap
+from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
+                               QPushButton, QScrollArea, QVBoxLayout, QWidget)
+
+from core import pulse_model as pm
+from core.mixer_model import MixerLevels, MixerParams, StripParams
+from ui import pulse_style as style
+from ui import pulse_widgets as pw
+
+CHANNEL_WIDTH = 92
+FADER_HEIGHT = 170
+CHANNEL_NAME_WIDTH = CHANNEL_WIDTH - 14
+
+
+@dataclass
+class PulseContext:
+    """Ce que les pages savent de la console en cours."""
+
+    names: list[str] = field(default_factory=list)
+    virtual: list[bool] = field(default_factory=list)
+    outputs: tuple[pm.Output, ...] = ()
+    routing: bool = True          # le moteur a des bus (Voicemeeter) : Patchbay, Matrice, envois
+    pan: bool = True
+    dynamics: bool = True
+    fx: bool = True               # le moteur a une chaîne d'effets
+    engine_title: str = "VOICEMEETER"
+    master_title: str = "CASQUE"
+
+
+def make_label(text: str = "", kind: str = "", dim: bool = False, center: bool = False) -> QLabel:
+    label = QLabel(text)
+    if kind:
+        label.setProperty("kind", kind)
+    if dim:
+        label.setProperty("dim", True)
+    if center:
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    return label
+
+
+def make_frame(kind: str) -> QFrame:
+    frame = QFrame()
+    frame.setProperty("kind", kind)
+    return frame
+
+
+def make_scroll(horizontal: bool = False) -> QScrollArea:
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    if not horizontal:
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    return scroll
+
+
+def replace_content(scroll: QScrollArea, widget: QWidget) -> None:
+    """Remplace le contenu d'une zone défilante. L'ancien est détruit plus tard (`deleteLater`) :
+    l'action qui a provoqué le remplacement est peut-être encore en cours dans l'un de ses boutons."""
+    old = scroll.takeWidget()
+    scroll.setWidget(widget)
+    if old is not None:
+        old.hide()
+        old.deleteLater()
+
+
+# --------------------------------------------------------------------------- #
+# Commandes d'une entrée, communes au Mixeur et au Tableau de bord
+# --------------------------------------------------------------------------- #
+class StripControls:
+    """Les commandes d'une entrée : VU-mètre, curseur de gain, Muet, Solo et un bouton par envoi.
+    Le conteneur les range ; cette classe les crée, les relie à `ctl` et les tient à jour."""
+
+    def __init__(self, ctl, index: int, outputs: tuple[pm.Output, ...], vertical: bool,
+                 routing: bool = True) -> None:
+        self.index = index
+        orientation = Qt.Orientation.Vertical if vertical else Qt.Orientation.Horizontal
+        self.meter = pw.MeterBar(vertical)
+        self.slider = pw.ResetSlider(orientation, 0)
+        self.slider.setRange(*pm.GAIN_SLIDER_RANGE)
+        self.slider.setSingleStep(pm.GAIN_SLIDER_STEP)
+        self.slider.setPageStep(pm.GAIN_SLIDER_STEP * 4)
+        self.slider.setToolTip("Gain (double-clic : 0 dB)")
+        self.db_label = make_label("0.0 dB", center=True)
+        self.mute = pw.toggle_button("M", tip="Muet")
+        self.solo = pw.toggle_button("S", tip="Solo")
+        self.routes: list[QPushButton] = []
+        if routing:
+            for output in outputs:
+                button = pw.toggle_button(output.bus or output.label, tip=f"Envoi vers {output.title}",
+                                          bus=output.kind)
+                button.clicked.connect(lambda checked=False, j=output.index: ctl.set_route(index, j, checked))
+                self.routes.append(button)
+        self.slider.valueChanged.connect(lambda value: self._on_gain(ctl, value))
+        self.mute.clicked.connect(lambda checked=False: ctl.set_mute(index, checked))
+        self.solo.clicked.connect(lambda checked=False: ctl.set_solo(index, checked))
+
+    def _on_gain(self, ctl, value: int) -> None:
+        db = pm.slider_to_gain(value)
+        self.db_label.setText(pm.format_db(db))
+        ctl.set_gain(self.index, db)
+
+    def apply(self, strip: StripParams, solo: bool) -> None:
+        self.slider.set_quiet(pm.gain_to_slider(strip.gain))
+        if not self.slider.isSliderDown():
+            self.db_label.setText(pm.format_db(strip.gain))
+        pw.set_checked(self.mute, strip.mute)
+        pw.set_checked(self.solo, solo)
+        for j, button in enumerate(self.routes):
+            pw.set_checked(button, j < len(strip.routes) and bool(strip.routes[j]))
+
+    def apply_levels(self, pair) -> None:
+        self.meter.set_percent(pm.stereo_percent(pair))
+
+
+class Page(QWidget):
+    """Interface commune des pages (rien à faire par défaut)."""
+
+    def rebuild(self, ctx: PulseContext) -> None:
+        pass
+
+    def apply_params(self, params: MixerParams, solos: list[bool]) -> None:
+        pass
+
+    def apply_levels(self, levels: MixerLevels) -> None:
+        pass
+
+    def apply_names(self, names: list[str]) -> None:
+        pass
+
+
+# --------------------------------------------------------------------------- #
+# Mixeur
+# --------------------------------------------------------------------------- #
+class ChannelWidget(QFrame):
+    """Une tranche verticale : nom, VU-mètre et curseur, dB, Muet / Solo, panoramique, compresseur, gate
+    et un bouton par envoi. Le canal « casque » n'a que le curseur et le VU-mètre."""
+
+    def __init__(self, ctl, index: int, name: str, outputs: tuple[pm.Output, ...], *, ctx: PulseContext,
+                 master: bool = False) -> None:
+        super().__init__()
+        self._ctl, self._index, self._master, self._name = ctl, index, master, name
+        self._ctx = ctx
+        self._pan_shown = self._dyn_shown = False
+        self.setProperty("kind", "chan")
+        self.setFixedWidth(CHANNEL_WIDTH)
+        box = QVBoxLayout(self)
+        box.setContentsMargins(6, 6, 6, 6)
+        box.setSpacing(4)
+
+        self.name_label = make_label("", kind="chname", center=True)
+        self.name_label.setFixedHeight(16)
+        box.addWidget(self.name_label)
+
+        if master:
+            self.controls = StripControls(_MasterCtl(ctl), index, (), True, routing=False)
+        else:
+            self.controls = StripControls(ctl, index, outputs, True, routing=ctx.routing)
+        faders = QHBoxLayout()
+        faders.setSpacing(8)
+        faders.addStretch(1)
+        faders.addWidget(self.controls.meter)
+        faders.addWidget(self.controls.slider)
+        faders.addStretch(1)
+        self.controls.slider.setMinimumHeight(FADER_HEIGHT)
+        box.addLayout(faders, 1)
+        box.addWidget(self.controls.db_label)
+
+        self.pan_slider = self.comp_slider = self.gate_slider = None
+        self.pan_group = self.dyn_group = None
+        if master:
+            for button in (self.controls.mute, self.controls.solo):    # le casque n'a ni muet ni solo
+                button.setParent(self)
+                button.hide()
+        else:
+            buttons = QHBoxLayout()
+            buttons.setSpacing(3)
+            buttons.addStretch(1)
+            buttons.addWidget(self.controls.mute)
+            buttons.addWidget(self.controls.solo)
+            buttons.addStretch(1)
+            box.addLayout(buttons)
+            self.pan_group, self.pan_slider = self._slider_group(
+                "PAN", pm.PAN_SLIDER_RANGE, lambda v: ctl.set_pan(index, pm.slider_to_pan(v)), "Panoramique")
+            self.dyn_group = QWidget()
+            dyn = QVBoxLayout(self.dyn_group)
+            dyn.setContentsMargins(0, 0, 0, 0)
+            dyn.setSpacing(2)
+            comp_group, self.comp_slider = self._slider_group(
+                "COMP", pm.KNOB_SLIDER_RANGE, lambda v: ctl.set_comp(index, pm.slider_to_knob(v)), "Compresseur")
+            gate_group, self.gate_slider = self._slider_group(
+                "GATE", pm.KNOB_SLIDER_RANGE, lambda v: ctl.set_gate(index, pm.slider_to_knob(v)), "Gate")
+            dyn.addWidget(comp_group)
+            dyn.addWidget(gate_group)
+            for group in (self.pan_group, self.dyn_group):
+                group.hide()
+                box.addWidget(group)
+            if self.controls.routes:
+                routes = QGridLayout()
+                routes.setSpacing(3)
+                for position, button in enumerate(self.controls.routes):
+                    routes.addWidget(button, position // 2, position % 2)
+                box.addLayout(routes)
+        self.set_name(name)
+
+    @staticmethod
+    def _slider_group(title: str, value_range: tuple[int, int], handler, tip: str):
+        group = QWidget()
+        layout = QVBoxLayout(group)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(make_label(title, dim=True, center=True))
+        slider = pw.ResetSlider(Qt.Orientation.Horizontal, 0)
+        slider.setRange(*value_range)
+        slider.setToolTip(f"{tip} (double-clic : neutre)")
+        slider.valueChanged.connect(handler)
+        layout.addWidget(slider)
+        return group, slider
+
+    def set_name(self, name: str) -> None:
+        self._name = name
+        self.name_label.setText(pw.elide(name, CHANNEL_NAME_WIDTH, 11, True))
+        self.name_label.setToolTip(name)
+
+    def apply(self, strip: StripParams, solo: bool) -> None:
+        self.controls.apply(strip, solo)
+        pan = strip.pad("pan") if self._ctx.pan else None
+        self._show_group(self.pan_group, "_pan_shown", pan is not None)
+        if pan is not None and self.pan_slider is not None:
+            self.pan_slider.set_quiet(pm.pan_to_slider(pan[0]))
+        dynamics = strip.dynamics if self._ctx.dynamics else None
+        self._show_group(self.dyn_group, "_dyn_shown", dynamics is not None)
+        if dynamics is not None and self.comp_slider is not None and self.gate_slider is not None:
+            self.comp_slider.set_quiet(pm.knob_to_slider(dynamics[0]))
+            self.gate_slider.set_quiet(pm.knob_to_slider(dynamics[1]))
+
+    def _show_group(self, group: QWidget | None, flag: str, shown: bool) -> None:
+        if group is not None and getattr(self, flag) != shown:
+            setattr(self, flag, shown)
+            group.setVisible(shown)
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        if self._master:
+            event.ignore()
+            return
+        self._ctl.strip_menu(self._index, event.globalPos())
+        event.accept()
+
+
+class _MasterCtl:
+    """Le curseur du casque règle le gain du bus casque, pas celui d'une entrée."""
+
+    def __init__(self, ctl) -> None:
+        self._ctl = ctl
+
+    def set_gain(self, _index: int, db: float) -> None:
+        self._ctl.set_headphone(db)
+
+    def set_mute(self, *_args) -> None:
+        pass
+
+    def set_solo(self, *_args) -> None:
+        pass
+
+    def set_route(self, *_args) -> None:
+        pass
+
+
+class MixerPage(Page):
+    def __init__(self, ctl) -> None:
+        super().__init__()
+        self._ctl = ctl
+        self._ctx = PulseContext()
+        self.channels: list[ChannelWidget] = []
+        self.master: ChannelWidget | None = None
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        self.scroll = make_scroll(horizontal=True)
+        layout.addWidget(self.scroll)
+
+    def rebuild(self, ctx: PulseContext) -> None:
+        self._ctx = ctx
+        row = QWidget()
+        box = QHBoxLayout(row)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(6)
+        self.channels = []
+        for index, name in enumerate(ctx.names):
+            channel = ChannelWidget(self._ctl, index, name, ctx.outputs, ctx=ctx)
+            self.channels.append(channel)
+            box.addWidget(channel)
+        separator = QFrame()
+        separator.setFixedWidth(2)
+        separator.setStyleSheet(f"background: {style.LINE};")
+        box.addWidget(separator)
+        self.master = ChannelWidget(self._ctl, len(ctx.names), ctx.master_title.capitalize(), (), ctx=ctx,
+                                    master=True)
+        box.addWidget(self.master)
+        box.addStretch(1)
+        replace_content(self.scroll, row)
+
+    def apply_params(self, params: MixerParams, solos: list[bool]) -> None:
+        for index, (channel, strip) in enumerate(zip(self.channels, params.strips)):
+            channel.apply(strip, solos[index] if index < len(solos) else False)
+        if self.master is not None:
+            self.master.controls.slider.set_quiet(pm.gain_to_slider(params.headphone_gain))
+            if not self.master.controls.slider.isSliderDown():
+                self.master.controls.db_label.setText(pm.format_db(params.headphone_gain))
+
+    def apply_levels(self, levels: MixerLevels) -> None:
+        for channel, pair in zip(self.channels, levels.strips):
+            channel.controls.apply_levels(pair)
+        if self.master is not None:
+            self.master.controls.apply_levels(levels.master)
+
+    def apply_names(self, names: list[str]) -> None:
+        for channel, name in zip(self.channels, names):
+            channel.set_name(name)
+
+
+# --------------------------------------------------------------------------- #
+# Matrice
+# --------------------------------------------------------------------------- #
+class MatrixPage(Page):
+    """Une pastille par entrée et par sortie : pleine = câble posé."""
+
+    def __init__(self, ctl) -> None:
+        super().__init__()
+        self._ctl = ctl
+        self.dots: list[list[QPushButton]] = []
+        self._name_labels: list[QLabel] = []
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        self.scroll = make_scroll(horizontal=True)
+        layout.addWidget(self.scroll)
+
+    def rebuild(self, ctx: PulseContext) -> None:
+        container = QWidget()
+        grid = QGridLayout(container)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        self.dots, self._name_labels = [], []
+        for j, output in enumerate(ctx.outputs):
+            title = make_label(output.bus or output.label, kind="title", center=True)
+            title.setToolTip(output.title)
+            grid.addWidget(title, 0, j + 1)
+        for i, name in enumerate(ctx.names):
+            label = make_label(name, kind="title")
+            label.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            label.customContextMenuRequested.connect(
+                lambda pos, i=i, label=label: self._ctl.strip_menu(i, label.mapToGlobal(pos)))
+            self._name_labels.append(label)
+            grid.addWidget(label, i + 1, 0)
+            row = []
+            for j, output in enumerate(ctx.outputs):
+                dot = pw.toggle_button("", kind="dot", tip=f"{name} → {output.title}", bus=output.kind)
+                if pm.is_loop_risk(i < len(ctx.virtual) and ctx.virtual[i], output):
+                    dot.setProperty("warn", True)
+                    dot.setToolTip(f"{name} → {output.title}\nRisque de boucle si le moteur d'effets "
+                                   "renvoie ce bus vers une entrée virtuelle.")
+                dot.clicked.connect(lambda checked=False, i=i, j=j: self._ctl.set_route(i, j, checked))
+                dot.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+                dot.customContextMenuRequested.connect(
+                    lambda pos, i=i, dot=dot: self._ctl.strip_menu(i, dot.mapToGlobal(pos)))
+                row.append(dot)
+                grid.addWidget(dot, i + 1, j + 1, Qt.AlignmentFlag.AlignCenter)
+            self.dots.append(row)
+        grid.setColumnStretch(len(ctx.outputs) + 1, 1)
+        grid.setRowStretch(len(ctx.names) + 1, 1)
+        replace_content(self.scroll, container)
+
+    def apply_params(self, params: MixerParams, solos: list[bool]) -> None:
+        for strip, row in zip(params.strips, self.dots):
+            for j, dot in enumerate(row):
+                pw.set_checked(dot, j < len(strip.routes) and bool(strip.routes[j]))
+
+    def apply_names(self, names: list[str]) -> None:
+        for label, name in zip(self._name_labels, names):
+            label.setText(name)
+
+
+# --------------------------------------------------------------------------- #
+# Patchbay
+# --------------------------------------------------------------------------- #
+class PatchbayPage(Page):
+    def __init__(self, ctl) -> None:
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        self.scroll = make_scroll(horizontal=True)
+        self.patch = pw.PatchbayWidget(ctl)
+        self.scroll.setWidgetResizable(False)
+        self.scroll.setWidget(self.patch)
+        layout.addWidget(self.scroll, 1)
+        hint = make_label("Glisse d'un point d'entrée (gauche) vers une sortie (droite) pour créer un câble. "
+                          "Clique sur un câble pour le couper. Trait plein : bus A. Tirets : bus B. "
+                          "Pointillés : entrée virtuelle → bus B (risque de boucle).", dim=True)
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+    def rebuild(self, ctx: PulseContext) -> None:
+        self.patch.configure(ctx.names, ctx.virtual, ctx.outputs)
+
+    def apply_params(self, params: MixerParams, solos: list[bool]) -> None:
+        self.patch.set_state(pm.routes_on(params, self.patch.geo.outputs),
+                             frozenset(i for i, strip in enumerate(params.strips) if strip.mute))
+
+    def apply_names(self, names: list[str]) -> None:
+        self.patch.set_names(names)
+
+
+# --------------------------------------------------------------------------- #
+# Effets
+# --------------------------------------------------------------------------- #
+class EffectsPanel(QWidget):
+    """Les plugins de chaque entrée (REAPER, Equalizer APO…) : un clic ouvre la fenêtre du plugin, un
+    clic droit propose bypass et suppression ; le titre de l'entrée active ou bypasse toute la chaîne."""
+
+    def __init__(self, ctl, columns: int = 1) -> None:
+        super().__init__()
+        self._ctl = ctl
+        self._columns = max(1, columns)
+        self._tracks: list = []
+        self._names: list[str] = []
+        self._reaper_ok = True
+        self._signature: tuple | None = None
+        self._project_text, self._project_tip = "…", ""
+        box = QVBoxLayout(self)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(6)
+        top = QHBoxLayout()
+        top.setSpacing(6)
+        self.project_button = QPushButton(self._project_text)
+        self.project_button.clicked.connect(lambda _checked=False: ctl.project_clicked())
+        refresh = QPushButton("↻")
+        refresh.setToolTip("Relire les effets")
+        refresh.clicked.connect(lambda _checked=False: self.refresh(force=True))
+        self.filter = QLineEdit()
+        self.filter.setPlaceholderText("filtrer les plugins…")
+        self.filter.textChanged.connect(lambda _text: self.refresh())
+        top.addWidget(self.project_button)
+        top.addWidget(refresh)
+        top.addWidget(self.filter, 1)
+        box.addLayout(top)
+        self.summary = make_label("", dim=True)
+        box.addWidget(self.summary)
+        self.scroll = make_scroll()
+        box.addWidget(self.scroll, 1)
+
+    def set_project(self, text: str, tip: str = "") -> None:
+        self._project_text, self._project_tip = text, tip
+        self.project_button.setText(pw.elide(text, 220))
+        self.project_button.setToolTip(tip or text)
+
+    def set_tracks(self, tracks: list, names: list[str], reaper_ok: bool) -> None:
+        self._tracks, self._names, self._reaper_ok = list(tracks), list(names), bool(reaper_ok)
+        self.refresh()
+
+    def refresh(self, force: bool = False) -> None:
+        host, ctx = self._ctl.host, self._ctl.ctx
+        query = self.filter.text()
+        signature = (pm.fx_signature(self._tracks), tuple(self._names), self._reaper_ok, query,
+                     ctx.fx, getattr(host, "manages_fx", False), getattr(host, "kind", ""))
+        if not force and signature == self._signature:
+            return
+        self._signature = signature
+        plugins, tracks = pm.fx_totals(self._tracks)
+        container = QWidget()
+        grid = QGridLayout(container)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(10)
+        if not ctx.fx:
+            self.summary.setText("")
+            grid.addWidget(make_label("Pas d'effets dans ce mode (les volumes de Windows seulement).", dim=True),
+                           0, 0)
+        elif not getattr(host, "manages_fx", False):
+            self.summary.setText("")
+            what = ("Pas de moteur d'effets : Voicemeeter seul." if getattr(host, "kind", "") == "none"
+                    else f"Les effets se règlent dans {getattr(host, 'label', 'le moteur')} : "
+                         "le bouton ci-dessus l'ouvre.")
+            grid.addWidget(make_label(what, dim=True), 0, 0)
+        else:
+            self.summary.setText(f"{plugins} plugin{'s' if plugins > 1 else ''} · "
+                                 f"{tracks} entrée{'s' if tracks > 1 else ''} avec effets")
+            shown = 0
+            for index, name in enumerate(self._names):
+                track = self._tracks[index] if index < len(self._tracks) else None
+                box = self._track_box(index, name, track, query)
+                if box is None:
+                    continue
+                grid.addWidget(box, shown // self._columns, shown % self._columns)
+                shown += 1
+            if not shown:
+                grid.addWidget(make_label("Aucun plugin ne correspond.", dim=True), 0, 0)
+        for column in range(self._columns):
+            grid.setColumnStretch(column, 1)
+        grid.setRowStretch(grid.rowCount(), 1)
+        replace_content(self.scroll, container)
+
+    def _track_box(self, index: int, name: str, track, query: str) -> QFrame | None:
+        host = self._ctl.host
+        latency = getattr(host, "fx_latency_ms", None)
+        rows = pm.fx_rows(track, (lambda k, i=index: latency(i, k)) if callable(latency) else None)
+        visible = [row for row in rows if pm.fx_matches(query, name, row)]
+        if query.strip() and not visible:
+            return None
+        box = make_frame("box")
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(8, 6, 8, 6)
+        layout.setSpacing(2)
+        suffix = f"  ({len(rows)})" if rows else ""
+        if track is not None and not getattr(track, "fx_enabled", True):
+            suffix += "  [CHAÎNE EN BYPASS]"
+        title = QPushButton(f"{index + 1}. {name}{suffix}")
+        title.setProperty("kind", "link")
+        title.setEnabled(track is not None and self._reaper_ok)
+        title.setToolTip("Clic : activer ou bypasser toute la chaîne d'effets de cette entrée")
+        title.clicked.connect(lambda _checked=False, i=index: self._ctl.chain_toggle(i))
+        layout.addWidget(title)
+        if not rows:
+            layout.addWidget(make_label("— aucun plugin —", dim=True))
+        for row in visible:
+            button = QPushButton(row.text)
+            button.setProperty("kind", "fxrow")
+            button.setProperty("off", not row.enabled)
+            button.setEnabled(self._reaper_ok)
+            button.setToolTip("Clic : ouvrir ou fermer la fenêtre du plugin · clic droit : options")
+            button.clicked.connect(lambda _checked=False, i=index, k=row.index: self._ctl.fx_open(i, k))
+            button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            button.customContextMenuRequested.connect(
+                lambda pos, i=index, k=row.index, b=button: self._ctl.fx_menu(i, k, b.mapToGlobal(pos)))
+            layout.addWidget(button)
+        add = QPushButton(getattr(host, "add_label", "+ Ajouter un effet"))
+        add.setEnabled(self._reaper_ok)
+        add.clicked.connect(lambda _checked=False, i=index: self._ctl.fx_add(i))
+        layout.addWidget(add)
+        return box
+
+
+class EffectsPage(Page):
+    def __init__(self, ctl) -> None:
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.addWidget(make_label("EFFETS · TRAITEMENT PAR ENTRÉE", kind="title"))
+        self.panel = EffectsPanel(ctl, columns=3)
+        layout.addWidget(self.panel, 1)
+
+
+# --------------------------------------------------------------------------- #
+# Tableau de bord
+# --------------------------------------------------------------------------- #
+class DashRow(QWidget):
+    """Une entrée sur une ligne : nom, VU-mètre, curseur, Muet, Solo, envois."""
+
+    def __init__(self, ctl, index: int, name: str, outputs: tuple[pm.Output, ...], routing: bool) -> None:
+        super().__init__()
+        self._ctl, self._index = ctl, index
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 3, 0, 3)
+        row.setSpacing(6)
+        self.name_label = make_label("", kind="title")
+        self.name_label.setFixedWidth(96)
+        self.controls = StripControls(ctl, index, outputs, False, routing=routing)
+        self.controls.meter.setFixedWidth(56)
+        self.controls.slider.setMinimumWidth(70)
+        self.controls.db_label.setFixedWidth(64)
+        row.addWidget(self.name_label)
+        row.addWidget(self.controls.meter)
+        row.addWidget(self.controls.slider, 1)
+        row.addWidget(self.controls.db_label)
+        row.addWidget(self.controls.mute)
+        row.addWidget(self.controls.solo)
+        for button in self.controls.routes:
+            row.addWidget(button)
+        self.set_name(name)
+
+    def set_name(self, name: str) -> None:
+        self.name_label.setText(pw.elide(name, 90, 12, True))
+        self.name_label.setToolTip(name)
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        self._ctl.strip_menu(self._index, event.globalPos())
+        event.accept()
+
+
+class DashboardPage(Page):
+    """Trois colonnes : le journal des actions, la console audio, les effets par entrée."""
+
+    def __init__(self, ctl) -> None:
+        super().__init__()
+        self._ctl = ctl
+        self.rows: list[DashRow] = []
+        self.master: DashRow | None = None
+        root = QHBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(12)
+
+        left = make_frame("col")
+        left.setMinimumWidth(190)
+        left_box = QVBoxLayout(left)
+        left_box.addWidget(make_label("CONSOLE · ACTIONS", kind="title"))
+        clear = QPushButton("VIDER")
+        clear.clicked.connect(lambda _checked=False: ctl.clear_log())
+        left_box.addWidget(clear, 0, Qt.AlignmentFlag.AlignLeft)
+        self.log_view = QPlainTextEdit()
+        self.log_view.setReadOnly(True)
+        self.log_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        left_box.addWidget(self.log_view, 1)
+
+        middle = make_frame("col")
+        middle.setMinimumWidth(330)
+        middle_box = QVBoxLayout(middle)
+        self.engine_title = make_label("VOICEMEETER", kind="title")
+        middle_box.addWidget(self.engine_title)
+        self.scroll = make_scroll()
+        middle_box.addWidget(self.scroll, 1)
+
+        right = make_frame("col")
+        right.setMinimumWidth(230)
+        right_box = QVBoxLayout(right)
+        right_box.addWidget(make_label("EFFETS · PAR ENTRÉE", kind="title"))
+        self.effects = EffectsPanel(ctl, columns=1)
+        right_box.addWidget(self.effects, 1)
+
+        root.addWidget(left, 2)
+        root.addWidget(middle, 4)
+        root.addWidget(right, 3)
+
+    def show_log(self, text: str) -> None:
+        self.log_view.setPlainText(text)
+
+    def rebuild(self, ctx: PulseContext) -> None:
+        self.engine_title.setText(ctx.engine_title)
+        container = QWidget()
+        box = QVBoxLayout(container)
+        box.setContentsMargins(0, 0, 4, 0)
+        box.setSpacing(0)
+        self.rows = []
+        for index, name in enumerate(ctx.names):
+            row = DashRow(self._ctl, index, name, ctx.outputs, ctx.routing)
+            self.rows.append(row)
+            box.addWidget(row)
+        spacer = QWidget()
+        spacer.setFixedHeight(10)
+        box.addWidget(spacer)
+        self.master = DashRow(_MasterCtl(self._ctl), len(ctx.names), ctx.master_title.capitalize(), (), False)
+        self.master.controls.mute.hide()
+        self.master.controls.solo.hide()
+        box.addWidget(self.master)
+        box.addStretch(1)
+        replace_content(self.scroll, container)
+
+    def apply_params(self, params: MixerParams, solos: list[bool]) -> None:
+        for index, (row, strip) in enumerate(zip(self.rows, params.strips)):
+            row.controls.apply(strip, solos[index] if index < len(solos) else False)
+        if self.master is not None:
+            self.master.controls.slider.set_quiet(pm.gain_to_slider(params.headphone_gain))
+            if not self.master.controls.slider.isSliderDown():
+                self.master.controls.db_label.setText(pm.format_db(params.headphone_gain))
+
+    def apply_levels(self, levels: MixerLevels) -> None:
+        for row, pair in zip(self.rows, levels.strips):
+            row.controls.apply_levels(pair)
+        if self.master is not None:
+            self.master.controls.apply_levels(levels.master)
+
+    def apply_names(self, names: list[str]) -> None:
+        for row, name in zip(self.rows, names):
+            row.set_name(name)
+
+
+def logo_pixmap(path: str, height: int) -> QPixmap | None:
+    pixmap = QPixmap(path)
+    if pixmap.isNull():
+        return None
+    return pixmap.scaledToHeight(height, Qt.TransformationMode.SmoothTransformation)
+

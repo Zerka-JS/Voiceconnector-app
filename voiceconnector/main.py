@@ -25,6 +25,7 @@ Options :
   --host MOTEUR     en démo : moteur d'effets à simuler (reaper, flstudio, apo, none)
   --mode MODE       a (Voicemeeter + application vocale) ou b (autonome, sans Voicemeeter) ; en
                     démo, ou pour enregistrer le mode (il se règle aussi dans les Réglages)
+  --ui VUE          pulse (interface Pulse, par défaut) ou console (la console d'origine) ; enregistré
   --setup           ouvre le menu de sélection des moteurs avant de démarrer
   --selftest IMAGE  rend la console en démo dans IMAGE puis quitte (vérif de build)
 """
@@ -721,6 +722,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--demo", action="store_true")
     parser.add_argument("--host", choices=("reaper", "flstudio", "apo", "none"))
     parser.add_argument("--mode", choices=tuple(MODE_ALIASES))
+    parser.add_argument("--ui", choices=("pulse", "console"))
     parser.add_argument("--setup", action="store_true")
     parser.add_argument("--selftest", metavar="IMAGE")
     parser.add_argument("--restart", action="store_true")  # relance depuis les réglages
@@ -825,6 +827,7 @@ def run_selftest(app: QApplication, cfg: dict, window: MainWindow, vm, reaper, p
         else:
             problems.append(f"capture impossible : {path.name}")
 
+    problems.extend(_selftest_pulse(report, window, pump, capture, image))   # finit sur l'onglet Console
     for path, widget in shots.items():
         capture(path, widget)
     for title, suffix in (("Canaux", "canaux"), ("Mode et thème", "layout"),
@@ -881,6 +884,54 @@ def run_selftest(app: QApplication, cfg: dict, window: MainWindow, vm, reaper, p
     image.with_suffix(".txt").write_text("\n".join(report) + "\n", encoding="utf-8")
     log.info("Auto-test : %s", " | ".join(report))
     return 1 if problems else 0
+
+
+def _selftest_pulse(report: list[str], window: MainWindow, pump, capture, image: Path) -> list[str]:
+    """Interface Pulse : chaque onglet s'affiche et se capture, et trois actions arrivent au moteur
+    (muet, câble, preset). L'onglet Console est remis à la fin : la suite de l'auto-test s'y appuie."""
+    from core import pulse_model as pm
+
+    pulse = window.pulse
+    if pulse is None:
+        report.append("INFO interface Pulse désactivée (ui.view = console)")
+        return []
+    problems: list[str] = []
+    try:
+        for tab, _label in pm.TABS:
+            if tab == pm.TAB_CONSOLE or (tab in pm.ROUTING_TABS and not pulse.ctx.routing):
+                continue
+            pulse.show_tab(tab, remember=False)
+            pump(0.3)
+            if pulse.current_tab() != tab:
+                problems.append(f"Pulse : onglet « {tab} » non affiché")
+            capture(image.with_name(f"{image.stem}_pulse_{tab}{image.suffix}"), window)
+        pulse.show_tab(pm.TAB_MIX, remember=False)
+        was = window._params.strips[0].mute if window._params is not None else None
+        pulse.set_mute(0, not bool(was))
+        pump(0.3)
+        if was is None or window._params.strips[0].mute == was:
+            problems.append("Pulse : le muet n'arrive pas au moteur")
+        pulse.set_mute(0, bool(was))
+        if pulse.ctx.routing and pulse.ctx.outputs and window._params is not None:
+            before = bool(window._params.strips[0].routes[0])
+            pulse.set_route(0, 0, not before)
+            pump(0.3)
+            if bool(window._params.strips[0].routes[0]) == before:
+                problems.append("Pulse : le câble n'arrive pas au moteur")
+            pulse.set_route(0, 0, before)
+        pulse.preset_name.setText("selftest")
+        pulse.save_preset()
+        if "selftest" not in pulse.presets.names():
+            problems.append("Pulse : preset non enregistré")
+        pulse.presets.delete("selftest")
+        pump(0.3)
+        report.append("OK  interface Pulse : onglets, muet, câble et preset vérifiés")
+    except Exception as exc:          # une erreur ici est un vrai défaut de build : on la rapporte
+        problems.append(f"interface Pulse : {exc!r}")
+    finally:
+        pulse.show_tab(pm.TAB_CONSOLE, remember=False)
+        pump(0.1)
+    return problems
 
 
 def _selftest_app_volume(report: list[str]) -> list[str]:
@@ -1054,6 +1105,8 @@ def main() -> int:
     apply_log_level(cfg.get("log_level", "INFO"))
     if args.mode:
         cfg.setdefault("session", {})["mode"] = MODE_ALIASES[args.mode]
+    if args.ui:
+        cfg.setdefault("ui", {})["view"] = args.ui
     ui_cfg = cfg.get("ui", {})
     styles.configure(ui_cfg)
     styles.apply_theme(app, float(ui_cfg.get("panel_opacity", 1.0)), ui_cfg.get("theme"))

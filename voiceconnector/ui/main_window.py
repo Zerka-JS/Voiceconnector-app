@@ -55,6 +55,7 @@ from core.transport_hub import TransportHub
 from core.updater import UpdateChecker, UpdateInfo
 from core.voicemeeter_ctrl import DEFAULT_ROUTING, MixerLevels, MixerParams
 from ui import styles
+from ui.pulse_view import PulseView
 from ui.action_bar import ActionBar
 from ui.app_mixer import AppMixerPopup
 from ui.backdrops import paint_backdrop
@@ -203,6 +204,7 @@ class Toast(QLabel):
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
+        self.mirror = None            # reçoit aussi chaque message (journal de l'interface Pulse)
         self.setWordWrap(True)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.refresh_style()
@@ -227,6 +229,11 @@ class Toast(QLabel):
             f"border-radius: 10px; padding: 8px 14px; color: {styles.TEXT_PRIMARY};")
 
     def show_message(self, text: str) -> None:
+        if self.mirror is not None:
+            try:
+                self.mirror(text)
+            except Exception:                      # le journal ne doit jamais empêcher l'affichage
+                log.exception("Journal Pulse")
         self.setText(text)
         width = min(560, self.parentWidget().width() - 40)
         self.setFixedWidth(width)
@@ -296,7 +303,13 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(config.APP_NAME)
 
         self.background = Background()
-        self.setCentralWidget(self.background)
+        # Interface Pulse (par défaut) : la console d'origine devient l'onglet « Console »
+        self.pulse: PulseView | None = None
+        if str(cfg["ui"].get("view", "pulse")).lower() != "console":
+            self.pulse = PulseView(self)
+            self.setCentralWidget(self.pulse)
+        else:
+            self.setCentralWidget(self.background)
         outer = QVBoxLayout(self.background)
         outer.setContentsMargins(12, 8, 14, 12)
         outer.setSpacing(8)
@@ -313,7 +326,9 @@ class MainWindow(QMainWindow):
         outer.addLayout(self.body, 1)
 
         self._build_panels()
-        self.toast = Toast(self.background)
+        self.toast = Toast(self.centralWidget())
+        if self.pulse is not None:
+            self.toast.mirror = self.pulse.log
         self._tray = self._make_tray()
 
         # Logiciel suivi (première détection), puis les tranches et leur disposition
@@ -446,6 +461,7 @@ class MainWindow(QMainWindow):
         if self._standalone:
             self._refresh_assignable()
             self._on_presence(self._presence)
+        self._pulse_call("rebuild")
 
     # ------------------------------------------------- arrangement (plan)
     def _relayout(self, resize: bool = True) -> None:
@@ -611,6 +627,7 @@ class MainWindow(QMainWindow):
         """Solo décidé dans FL Studio : la tranche l'affiche, sans couper les autres entrées."""
         if 0 <= strip < len(self.strips):
             self.strips[strip].set_solo(solo)
+            self._pulse_call("refresh_solos")
 
     # ------------------------------------------------------------- mode autonome
     def _connect_standalone(self) -> None:
@@ -654,6 +671,7 @@ class MainWindow(QMainWindow):
         for index, solo in (solos or {}).items():
             if 0 <= index < len(self.strips):
                 self.strips[index].set_solo(bool(solo))
+        self._pulse_call("refresh_solos")
 
     def _refresh_assignable(self) -> None:
         """Clic droit sur le nom : « Assigner une application… » pour les canaux d'application."""
@@ -771,11 +789,13 @@ class MainWindow(QMainWindow):
             strip.set_params(strip_params)
         self.master.set_headphone(params.headphone_gain)
         self._refresh_mute_all()
+        self._pulse_call("on_params", params)
 
     def _on_levels(self, levels: MixerLevels) -> None:
         for strip, strip_levels in zip(self.strips, levels.strips):
             strip.set_levels(strip_levels)
         self.master.set_levels(levels.master)
+        self._pulse_call("on_levels", levels)
 
     def _chain_tooltips(self) -> tuple[str, str]:
         """Info-bulles du badge FX (chaîne active / en bypass) selon le moteur."""
@@ -802,6 +822,7 @@ class MainWindow(QMainWindow):
             strip.set_latency(host.strip_latency_ms(strip.index),
                               [host.fx_latency_ms(strip.index, i)
                                for i in range(len(track.fx) if track is not None else 0)])
+        self._pulse_call("on_tracks", tracks)
         self.update_inserts()
 
     def _on_vm_connection(self, ok: bool) -> None:
@@ -815,6 +836,7 @@ class MainWindow(QMainWindow):
 
     def _on_project(self, path: str) -> None:
         host = self._reaper
+        self._pulse_call("on_project", path)
         if self._standalone:
             self.master.project.setVisible(False)          # pas de moteur d'effets en mode autonome
             return
@@ -849,16 +871,29 @@ class MainWindow(QMainWindow):
     def _refresh_status(self) -> None:
         if not self._vm_ok:
             if self._standalone:
-                self.master.set_status(False, "Audio Windows indisponible",
+                self._set_status(False, "Audio Windows indisponible",
                                        self._engine_status or "Les volumes de Windows ne sont pas joignables.")
             else:
-                self.master.set_status(False, "Voicemeeter déconnecté",
+                self._set_status(False, "Voicemeeter déconnecté",
                                        "Voicemeeter ne répond plus : faders et routing sont figés.")
         elif self._standalone:
             ok, text, detail = self._reaper.status(self._reaper_ok)
-            self.master.set_status(ok, text, self._engine_status or detail)
+            self._set_status(ok, text, self._engine_status or detail)
         else:
-            self.master.set_status(*self._reaper.status(self._reaper_ok))
+            self._set_status(*self._reaper.status(self._reaper_ok))
+
+    def _set_status(self, ok: bool, text: str, detail: str = "") -> None:
+        self.master.set_status(ok, text, detail)
+        self._pulse_call("set_status", ok, text, detail)
+
+    def _pulse_call(self, method: str, *args) -> None:
+        """Informe l'interface Pulse. Une erreur de cette vue ne doit jamais gêner la console ni les moteurs."""
+        if self.pulse is None:
+            return
+        try:
+            getattr(self.pulse, method)(*args)
+        except Exception:
+            log.exception("Interface Pulse : %s", method)
 
     def _on_device(self, device) -> None:
         manage = bool(self._cfg.get("voicemeeter", {}).get("manage_insert", True))
@@ -1108,6 +1143,7 @@ class MainWindow(QMainWindow):
         self._reaper.rename_track(index, name)
         self._vm.set_label(index, name)
         self._save_config()
+        self._pulse_call("on_renamed", index, name)
 
     def add_effect(self, index: int) -> None:
         strip, host = self.strips[index], self._reaper

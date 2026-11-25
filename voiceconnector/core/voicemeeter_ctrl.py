@@ -281,6 +281,11 @@ class VoicemeeterController(QObject):
         self._queue("Command.Restart", 1.0)
         log.info("Tampon de Voicemeeter : %d échantillons (moteur audio redémarré).", samples)
 
+    def restart_engine(self) -> None:
+        """Relance le moteur audio de Voicemeeter (« Redémarrer moteur » de l'interface Pulse)."""
+        self._queue("Command.Restart", 1.0)
+        log.info("Moteur audio de Voicemeeter redémarré.")
+
     def set_wdm_exclusive(self, exclusive: bool) -> None:
         """Mode exclusif des entrées WDM. Désactivé, Windows (donc Equalizer APO)
         traite le son du micro avant Voicemeeter."""

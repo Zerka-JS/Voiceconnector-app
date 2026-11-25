@@ -71,6 +71,7 @@
     "panel_opacity": 1.0,
     "theme": "studio",
     "show_media": true,
+    "view": "pulse",
     "pad_modes": [],
     "strip_names": ["Microphone", "Musique", "Appels", "Bureau", "Autres 1", "Autres 2"]
   },

@@ -90,9 +90,20 @@ def qt_teardown():
 
 @pytest.fixture
 def cfg(appdata):
+    """Config par défaut, sur la vue « console » : les tests de la console d'origine restent tels quels.
+    L'interface Pulse (vue par défaut de l'application) a ses propres tests : voir `pulse_cfg`."""
     from core import config
 
-    return config.load_config()
+    cfg = config.load_config()
+    cfg.setdefault("ui", {})["view"] = "console"
+    return cfg
+
+
+@pytest.fixture
+def pulse_cfg(cfg):
+    cfg["ui"]["view"] = "pulse"
+    cfg.setdefault("pulse", {}).pop("presets", None)
+    return cfg
 
 
 def pump(app, seconds: float) -> None:
