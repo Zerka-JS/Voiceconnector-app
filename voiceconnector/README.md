@@ -93,6 +93,14 @@ sur son insert (désactivable dans ⚙ → Options).
 pour la découvrir ; `--demo --host flstudio` (ou `apo`, `none`) montre les autres moteurs
 d'effets, et `--demo --mode b` le mode autonome. La démo « voit » FL Studio, Discord et OBS.
 
+## Démarrer en local
+
+Windows : double-clic sur `Lancer.bat` (à la racine du dépôt). Au premier lancement il crée un
+environnement Python et installe les dépendances (Python 3.11+ requis), puis démarre VoiceConnector.
+`Lancer.bat --demo` ouvre l'application avec des moteurs simulés, sans Voicemeeter ni REAPER ; `Lancer.bat --ui console`
+rouvre la console d'origine. Linux / macOS : `./lancer.sh` (démo seulement).
+Si la vue Pulse ne peut pas se construire, VoiceConnector affiche la console d'origine au lieu de planter.
+
 ## Interface Pulse
 
 L'écran principal reprend l'interface de **Pulse** (noir et blanc, police à chasse fixe), branchée sur

@@ -405,3 +405,21 @@ def test_standalone_engine_hides_the_presets(pulse, qapp):
     view.rebuild()
     pump(qapp, 0.1)
     assert view.preset_name.isVisible()
+
+
+def test_broken_pulse_view_falls_back_to_the_console(qapp, pulse_cfg, monkeypatch):
+    from core.app_volume import DemoAppVolumes
+    from core.demo import DemoProcesses, DemoReaper, DemoVoicemeeter
+    from ui import main_window
+
+    def boom(_window):
+        raise RuntimeError("panne simulée")
+
+    monkeypatch.setattr(main_window, "PulseView", boom)
+    window = main_window.MainWindow(cfg=pulse_cfg, vm=DemoVoicemeeter(pulse_cfg), reaper=DemoReaper(pulse_cfg),
+                                    processes=DemoProcesses(), persist=False, apps=DemoAppVolumes())
+    window.show()
+    pump(qapp, 0.2)
+    assert window.pulse is None
+    assert window.centralWidget() is window.background
+    window.close()

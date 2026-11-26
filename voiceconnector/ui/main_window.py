@@ -306,10 +306,13 @@ class MainWindow(QMainWindow):
         # Interface Pulse (par défaut) : la console d'origine devient l'onglet « Console »
         self.pulse: PulseView | None = None
         if str(cfg["ui"].get("view", "pulse")).lower() != "console":
-            self.pulse = PulseView(self)
-            self.setCentralWidget(self.pulse)
-        else:
-            self.setCentralWidget(self.background)
+            try:
+                self.pulse = PulseView(self)
+            except Exception:                 # un défaut de la vue Pulse ne doit pas empêcher d'ouvrir la console
+                log.exception("Interface Pulse indisponible : la console d'origine est affichée")
+                self.background.setParent(None)           # la vue ratée l'a peut-être déjà adoptée
+                self.pulse = None
+        self.setCentralWidget(self.pulse if self.pulse is not None else self.background)
         outer = QVBoxLayout(self.background)
         outer.setContentsMargins(12, 8, 14, 12)
         outer.setSpacing(8)
