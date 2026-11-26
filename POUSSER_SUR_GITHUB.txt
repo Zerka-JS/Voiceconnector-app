@@ -1,0 +1,7 @@
+Quand tu as cree un depot GitHub VIDE (sans README), dans ce dossier :
+
+  git remote add origin https://github.com/TON-COMPTE/TON-DEPOT.git
+  git branch -M main
+  git push -u origin main
+
+Les tests et le build Windows demarrent seuls (onglet Actions).
