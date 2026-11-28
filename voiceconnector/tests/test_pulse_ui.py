@@ -237,33 +237,43 @@ def test_preset_save_change_and_load(pulse, qapp):
     vm.set_gain(0, -6.0)
     vm.set_mute(1, True)
     pump(qapp, 0.1)
-    view.preset_name.setText("soirée")
-    view.save_preset()
+    view.save_preset("soirée")
     assert "soirée" in view.presets.names()
-    assert view.preset_combo.currentText() == "soirée"
     vm.set_gain(0, 0.0)
     vm.set_mute(1, False)
     pump(qapp, 0.1)
-    view.load_preset()
+    view.load_preset("soirée")
     pump(qapp, 0.2)
     assert strip_of(vm, 0).gain == pytest.approx(-6.0, abs=0.2)
     assert strip_of(vm, 1).mute
-    view.delete_preset()
+    view.delete_preset("soirée")
     assert "soirée" not in view.presets.names()
 
 
 def test_preset_without_name_is_refused(pulse):
     view, _window, _vm = pulse
-    view.preset_name.setText("   ")
-    view.save_preset()
+    view.save_preset("   ")
     assert view.presets.names() == []
 
 
 def test_presets_survive_in_the_config(pulse):
     view, window, _vm = pulse
-    view.preset_name.setText("a")
-    view.save_preset()
+    view.save_preset("a")
     assert "a" in window._cfg["pulse"]["presets"]
+
+
+def test_unknown_preset_loads_nothing(pulse):
+    view, _window, _vm = pulse
+    view.load_preset("fantôme")
+    view.load_preset("")
+    assert "Aucun preset" in view.log_model.text()
+
+
+def test_there_is_no_bottom_bar_any_more(pulse):
+    view, _window, _vm = pulse
+    for name in ("footer", "preset_name", "preset_combo"):
+        assert not hasattr(view, name)
+    assert view.stack.geometry().bottom() >= view.height() - 2          # les pages vont jusqu'en bas de la fenêtre
 
 
 # --------------------------------------------------------------------------- #
@@ -316,6 +326,40 @@ def test_cable_and_output_menus(pulse, qapp, choose):
     assert not strip_of(vm, 1).routes[0]
 
 
+def test_presets_menu_loads_saves_and_deletes(pulse, qapp, choose, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog
+
+    view, _window, vm = pulse
+    vm.set_gain(0, -9.0)
+    pump(qapp, 0.1)
+    monkeypatch.setattr(QInputDialog, "getText", lambda *_args, **_kwargs: ("scène", True))
+    seen = choose("save")
+    view.presets_menu()
+    assert "scène" in view.presets.names()
+    labels = [entry.text for entry in seen[-1]]
+    assert "Enregistrer l'état actuel…" in labels
+    seen = choose("load:scène")
+    vm.set_gain(0, 0.0)
+    pump(qapp, 0.1)
+    view.presets_menu()
+    pump(qapp, 0.2)
+    assert any(entry.key == "load:scène" for entry in seen[-1])
+    assert strip_of(vm, 0).gain == pytest.approx(-9.0, abs=0.2)
+    choose("delete:scène")
+    view.presets_menu()
+    assert "scène" not in view.presets.names()
+
+
+def test_presets_menu_cancelled_dialog_saves_nothing(pulse, choose, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog
+
+    view, _window, _vm = pulse
+    monkeypatch.setattr(QInputDialog, "getText", lambda *_args, **_kwargs: ("jamais", False))
+    choose("save")
+    view.presets_menu()
+    assert view.presets.names() == []
+
+
 def test_menu_with_nothing_chosen_changes_nothing(pulse, qapp, choose):
     view, _window, vm = pulse
     before = (strip_of(vm, 0).mute, tuple(strip_of(vm, 0).routes))
@@ -352,7 +396,7 @@ def test_stats_bar_follows_the_routes(pulse, qapp):
     view, _window, _vm = pulse
     view.set_route(0, 0, True)
     pump(qapp, 0.2)
-    assert "CÂBLES" in view.stats_label.text()
+    assert "câble" in view.stats_label.text()
 
 
 def test_effects_page_lists_tracks_and_filters(pulse, qapp):
@@ -397,16 +441,16 @@ def test_a_failing_pulse_hook_never_breaks_the_console(pulse, qapp, monkeypatch)
 
 def test_standalone_engine_hides_the_presets(pulse, qapp):
     view, window, _vm = pulse
-    assert view.preset_name.isVisible()
+    assert view.presets_button.isVisible()
     window._standalone = True                      # ce que fait le mode « sans Voicemeeter »
     view.rebuild()
     pump(qapp, 0.1)
-    assert not view.preset_name.isVisible()
+    assert not view.presets_button.isVisible()
     assert view.dash.engine_title.text() == "AUDIO WINDOWS"
     window._standalone = False
     view.rebuild()
     pump(qapp, 0.1)
-    assert view.preset_name.isVisible()
+    assert view.presets_button.isVisible()
 
 
 def test_broken_pulse_view_falls_back_to_the_console(qapp, pulse_cfg, monkeypatch):
@@ -473,3 +517,121 @@ def test_music_mode_checkbox_follows_the_session(pulse):
     state = window._session.button()
     assert view.settings.music_check.isEnabled() == bool(state.visible and state.enabled)
     assert view.settings.music_check.isChecked() == bool(state.checked)
+
+
+# --------------------------------------------------------------------------- #
+# Fond d'écran, apparence
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def picture(tmp_path):
+    """Une vraie image (dégradé 320×180) à choisir comme fond."""
+    from PySide6.QtGui import QColor, QImage
+
+    path = tmp_path / "paysage.png"
+    image = QImage(320, 180, QImage.Format.Format_RGB32)
+    image.fill(QColor("#c0392b"))
+    assert image.save(str(path))
+    return path
+
+
+def test_wallpaper_is_painted_behind_the_pages(pulse, qapp, picture):
+    view, window, _vm = pulse
+    assert not view.has_wallpaper()
+    assert view.set_wallpaper(str(picture))
+    pump(qapp, 0.1)
+    assert view.has_wallpaper()
+    assert window._cfg["ui"]["background_image"] == "background.png"
+    view.set_look("background_darkness", 0.0)                       # image telle quelle : le rouge de l'image
+    shot = view.grab().toImage()
+    pixel = shot.pixelColor(shot.width() // 2, shot.height() - 3)   # sous les pages, en bas : le fond seul
+    assert pixel.red() > pixel.blue() + 40
+
+
+def test_choosing_a_first_wallpaper_makes_panels_translucent(pulse, picture):
+    view, window, _vm = pulse
+    assert window._cfg["ui"]["panel_opacity"] == 1.0
+    view.set_wallpaper(str(picture))
+    assert window._cfg["ui"]["panel_opacity"] == pytest.approx(0.78)
+    view.set_look("panel_opacity", 0.55)
+    assert window._cfg["ui"]["panel_opacity"] == pytest.approx(0.55)
+    assert "rgba(16, 26, 46, 140)" in view.dash.styleSheet()        # cartes à 55 %
+
+
+def test_unreadable_image_is_refused_and_changes_nothing(pulse, tmp_path):
+    view, window, _vm = pulse
+    fake = tmp_path / "pas_une_image.png"
+    fake.write_bytes(b"ceci n'est pas un PNG")
+    assert not view.set_wallpaper(str(fake))
+    assert not view.has_wallpaper()
+    assert not window._cfg["ui"].get("background_image")
+
+
+def test_clearing_the_wallpaper_restores_the_default_background(pulse, picture, appdata):
+    view, window, _vm = pulse
+    view.set_wallpaper(str(picture))
+    view.clear_wallpaper()
+    assert not view.has_wallpaper()
+    assert window._cfg["ui"]["background_image"] == ""
+    assert not list(appdata.rglob("background.*"))                  # la copie est supprimée
+    assert not view.grab().isNull()
+
+
+def test_wallpaper_settings_follow_the_config(pulse, picture):
+    view, _window, _vm = pulse
+    page = view.settings
+    assert not page.wallpaper_clear.isEnabled() and not page.darkness_slider.isEnabled()
+    view.set_wallpaper(str(picture))
+    assert page.wallpaper_clear.isEnabled() and page.darkness_slider.isEnabled()
+    page.darkness_slider.setValue(70)                               # comme un déplacement du curseur
+    assert view._darkness == pytest.approx(0.70)
+    assert page.darkness_value.text() == "70 %"
+    page.opacity_slider.setValue(60)
+    assert view._opacity == pytest.approx(0.60)
+    view.clear_wallpaper()
+    assert not page.wallpaper_clear.isEnabled() and not page.darkness_slider.isEnabled()
+
+
+def test_wallpaper_chosen_in_the_full_settings_reaches_the_screen(pulse, qapp, picture):
+    from core import wallpaper
+
+    view, window, _vm = pulse
+    window._cfg["ui"]["background_image"] = wallpaper.install(picture)
+    window.apply_appearance()                                       # ce que fait la fenêtre « Réglages »
+    assert view.has_wallpaper()
+
+
+# --------------------------------------------------------------------------- #
+# Mise en page : matrice et mixeur
+# --------------------------------------------------------------------------- #
+def test_matrix_headers_and_cells_line_up(pulse, qapp):
+    view, _window, _vm = pulse
+    view.show_tab(pm.TAB_MATRIX)
+    pump(qapp, 0.2)
+    first = view.matrix.dots[0]
+    for row in view.matrix.dots:
+        assert [dot.mapTo(view.matrix, QPoint(0, 0)).x() for dot in row] == \
+               [dot.mapTo(view.matrix, QPoint(0, 0)).x() for dot in first]
+    assert len(first) == len(view.ctx.outputs)
+
+
+def test_matrix_dot_still_sends_the_route(pulse, qapp):
+    view, _window, vm = pulse
+    view.show_tab(pm.TAB_MATRIX)
+    pump(qapp, 0.1)
+    before = strip_of(vm, 1).routes[2]
+    view.matrix.dots[1][2].click()
+    pump(qapp, 0.2)
+    assert bool(strip_of(vm, 1).routes[2]) is (not bool(before))
+
+
+def test_mixer_channels_share_the_width_and_the_height(pulse, qapp):
+    view, window, _vm = pulse
+    window.resize(1500, 900)
+    view.show_tab(pm.TAB_MIX)
+    pump(qapp, 0.3)
+    widths = [channel.width() for channel in view.mixer.channels]
+    heights = {channel.height() for channel in view.mixer.channels}
+    assert max(widths) - min(widths) <= 1 and min(widths) > 104     # elles s'élargissent avec la fenêtre
+    assert len(heights) == 1
+    tops = {channel.controls.mute.mapTo(channel, QPoint(0, 0)).y() for channel in view.mixer.channels}
+    assert len(tops) == 1                                           # Muet / Solo à la même hauteur partout

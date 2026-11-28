@@ -8,6 +8,9 @@ entière : la page « Console » (la console d'origine de VoiceConnector) garde 
 Tous les widgets sont transparents par défaut : seules les cartes (`kind="col" | "box" | "chan" | "row"`),
 les champs de saisie et les menus ont un fond. Ça évite les rectangles de deux teintes à l'intérieur d'une
 carte.
+
+Les cartes, champs et boutons ont une opacité réglable (`stylesheet(opacity)`) : avec un fond d'écran, on
+baisse l'opacité des panneaux pour voir l'image à travers (réglage « Opacité des panneaux »).
 """
 
 from __future__ import annotations
@@ -69,6 +72,13 @@ def mono_font(pixel_size: int = 12, bold: bool = False, italic: bool = False) ->
     return font
 
 
+def rgba(color: str, alpha: float) -> str:
+    """« #101a2e » + 0,8 → « rgba(16, 26, 46, 204) » : la forme que comprennent les feuilles de style Qt."""
+    color = color.lstrip("#")
+    red, green, blue = (int(color[i:i + 2], 16) for i in (0, 2, 4))
+    return f"rgba({red}, {green}, {blue}, {round(max(0.0, min(1.0, alpha)) * 255)})"
+
+
 def _chevron() -> str:
     """Flèche des listes déroulantes (image livrée dans assets/) ; « none » si le fichier manque."""
     for path in (config.resource_path("assets/ui_chevron.png"),
@@ -78,7 +88,14 @@ def _chevron() -> str:
     return "none"
 
 
-STYLESHEET = f"""
+def stylesheet(opacity: float = 1.0) -> str:
+    """La feuille de style de l'écran principal. `opacity` (0,4 … 1) est celle des cartes ; les boutons,
+    champs et menus restent un peu plus pleins pour rester lisibles sur une image."""
+    opacity = max(0.0, min(1.0, float(opacity)))
+    firm = min(1.0, opacity + 0.15)
+    CARD, ROW = rgba(SURFACE, opacity), rgba(SURFACE_2, opacity)
+    BTN, FIELD, LOG = rgba(SURFACE_2, firm), rgba(SURFACE, firm), rgba(TRACK, min(1.0, opacity + 0.1))
+    return f"""
 QWidget {{
     background: transparent; color: {TEXT};
     font-family: {UI_CSS}; font-size: 12px;
@@ -92,33 +109,38 @@ QLabel[kind="brand"] {{ font-size: 21px; font-weight: 700; }}
 QLabel[kind="num"] {{ font-family: {MONO_CSS}; font-size: 11px; color: {DIM}; }}
 QLabel[kind="chname"] {{ font-weight: 600; font-size: 11px; }}
 QLabel[kind="stats"] {{ color: {DIM}; font-size: 11px; }}
+QLabel[kind="value"] {{ font-family: {MONO_CSS}; font-size: 12px; font-weight: 600; color: {TEXT}; }}
 
 /* ---- cartes ------------------------------------------------------------------------------ */
 QFrame[kind="col"], QFrame[kind="box"], QFrame[kind="chan"] {{
-    background: {SURFACE}; border: 1px solid {LINE}; border-radius: 12px;
+    background: {CARD}; border: 1px solid {LINE}; border-radius: 14px;
 }}
 QFrame[kind="col"] QLabel, QFrame[kind="box"] QLabel, QFrame[kind="chan"] QLabel {{ border: none; }}
-QFrame[kind="row"] {{ background: {SURFACE_2}; border: none; border-radius: 10px; }}
+QFrame[kind="col"] QLabel[kind="preview"], QFrame[kind="box"] QLabel[kind="preview"] {{
+    background: {TRACK}; border: 1px solid {LINE_HI}; border-radius: 10px; color: {DIM}; font-size: 11px;
+}}
+QFrame[kind="row"] {{ background: {ROW}; border: none; border-radius: 10px; }}
+QFrame[kind="row"]:hover {{ background: {SURFACE_3}; }}
 QFrame[kind="row"] QLabel {{ border: none; }}
-QFrame[kind="seg"] {{ background: {SURFACE}; border: 1px solid {LINE}; border-radius: 12px; }}
-QFrame[kind="pill"] {{ background: {SURFACE}; border: 1px solid {LINE}; border-radius: 15px; }}
+QFrame[kind="seg"] {{ background: {CARD}; border: 1px solid {LINE}; border-radius: 14px; }}
+QFrame[kind="pill"] {{ background: {CARD}; border: 1px solid {LINE}; border-radius: 17px; }}
 QFrame[kind="pill"] QLabel {{ border: none; }}
-QFrame[kind="dock"] {{ background: {SURFACE}; border: none; border-top: 1px solid {LINE}; }}
+QFrame[kind="dock"] {{ background: {CARD}; border: none; border-top: 1px solid {LINE}; }}
 QFrame[kind="dock"] QLabel {{ border: none; }}
 QFrame[kind="rule"] {{ background: {LINE}; border: none; }}
 
 /* ---- boutons ----------------------------------------------------------------------------- */
 QPushButton {{
-    background: {SURFACE_2}; color: {TEXT}; border: 1px solid {LINE}; border-radius: 8px;
-    padding: 6px 14px; font-weight: 600;
+    background: {BTN}; color: {TEXT}; border: 1px solid {LINE}; border-radius: 9px;
+    padding: 7px 14px; font-weight: 600;
 }}
 QPushButton:hover {{ border-color: {TEAL}; background: {SURFACE_3}; }}
 QPushButton:pressed {{ background: {LINE}; }}
-QPushButton:disabled {{ color: {DISABLED}; background: {SURFACE}; border-color: {LINE}; }}
+QPushButton:disabled {{ color: {DISABLED}; background: {CARD}; border-color: {LINE}; }}
 QPushButton:checked {{ background: {GRADIENT}; color: #ffffff; border-color: {TEAL}; }}
 
 QPushButton[kind="tab"] {{
-    background: transparent; border: none; border-radius: 9px; padding: 7px 16px;
+    background: transparent; border: none; border-radius: 10px; padding: 8px 18px;
     color: {DIM}; font-size: 11px; font-weight: 600;
 }}
 QPushButton[kind="tab"]:hover {{ color: {TEXT}; background: {SURFACE_2}; }}
@@ -144,17 +166,22 @@ QPushButton[kind="red"] {{
     background: rgba(239, 68, 68, 38); color: #ff9a9a; border: 1px solid {RED}; font-weight: 700;
 }}
 QPushButton[kind="red"]:hover {{ background: {RED}; color: #ffffff; border-color: {RED}; }}
-QPushButton[kind="red"]:disabled {{ background: {SURFACE}; color: {DISABLED}; border-color: {LINE}; }}
+QPushButton[kind="red"]:disabled {{ background: {CARD}; color: {DISABLED}; border-color: {LINE}; }}
 
 QPushButton[kind="dot"] {{
-    min-width: 22px; max-width: 22px; min-height: 22px; max-height: 22px;
-    border-radius: 11px; padding: 0; background: {SURFACE}; border: 2px solid {LINE_HI};
+    min-width: 26px; max-width: 26px; min-height: 26px; max-height: 26px;
+    border-radius: 13px; padding: 0; background: {FIELD}; border: 2px solid {LINE_HI};
 }}
 QPushButton[kind="dot"]:hover {{ border-color: {TEAL}; }}
 QPushButton[kind="dot"]:checked {{ background: {TEAL}; border-color: {TEAL}; }}
 QPushButton[kind="dot"][bus="B"] {{ border-style: dashed; }}
 QPushButton[kind="dot"][bus="B"]:checked {{ background: {BLUE_SOFT}; border-color: {BLUE_SOFT}; }}
 QPushButton[kind="dot"][warn="true"] {{ border-style: dotted; border-color: {AMBER}; }}
+
+QPushButton[kind="ghost"] {{
+    background: transparent; border: none; color: {DIM}; font-size: 11px; padding: 4px 8px;
+}}
+QPushButton[kind="ghost"]:hover {{ color: {TEAL}; background: transparent; }}
 
 QPushButton[kind="link"] {{
     background: transparent; border: none; text-align: left; font-weight: 600; padding: 2px 0; color: {TEXT};
@@ -174,22 +201,22 @@ QPushButton[kind="add"]:hover {{ color: {TEAL}; border-color: {TEAL}; background
 
 QCheckBox {{ spacing: 8px; font-weight: 600; }}
 QCheckBox::indicator {{
-    width: 18px; height: 18px; border-radius: 6px; border: 1px solid {LINE_HI}; background: {SURFACE};
+    width: 18px; height: 18px; border-radius: 6px; border: 1px solid {LINE_HI}; background: {FIELD};
 }}
 QCheckBox::indicator:hover {{ border-color: {TEAL}; }}
 QCheckBox::indicator:checked {{ background: {GRADIENT}; border-color: {TEAL}; }}
 QCheckBox:disabled {{ color: {DISABLED}; }}
-QCheckBox::indicator:disabled {{ background: {SURFACE}; border-color: {LINE}; }}
+QCheckBox::indicator:disabled {{ background: {CARD}; border-color: {LINE}; }}
 
 /* ---- champs ------------------------------------------------------------------------------ */
 QLineEdit {{
-    background: {SURFACE}; color: {TEXT}; border: 1px solid {LINE}; border-radius: 8px; padding: 6px 10px;
+    background: {FIELD}; color: {TEXT}; border: 1px solid {LINE}; border-radius: 9px; padding: 7px 10px;
     selection-background-color: {TEAL}; selection-color: {ON_ACCENT};
 }}
 QLineEdit:focus {{ border-color: {TEAL}; }}
 QComboBox {{
-    background: {SURFACE}; color: {TEXT}; border: 1px solid {LINE}; border-radius: 8px;
-    padding: 6px 28px 6px 10px; min-width: 7em;
+    background: {FIELD}; color: {TEXT}; border: 1px solid {LINE}; border-radius: 9px;
+    padding: 7px 28px 7px 10px; min-width: 7em;
 }}
 QComboBox:hover, QComboBox:on {{ border-color: {TEAL}; }}
 QComboBox::drop-down {{ border: none; width: 26px; subcontrol-origin: padding; subcontrol-position: center right; }}
@@ -200,7 +227,7 @@ QComboBox QAbstractItemView {{
     selection-background-color: {BLUE}; selection-color: #ffffff;
 }}
 QPlainTextEdit {{
-    background: {TRACK}; color: {DIM}; border: 1px solid {LINE}; border-radius: 8px; padding: 4px 6px;
+    background: {LOG}; color: {DIM}; border: 1px solid {LINE}; border-radius: 10px; padding: 6px 8px;
     font-family: {MONO_CSS}; font-size: 11px;
     selection-background-color: {TEAL}; selection-color: {ON_ACCENT};
 }}
@@ -238,3 +265,6 @@ QMenu::item:disabled {{ color: {DIM}; background: transparent; }}
 QMenu::separator {{ height: 1px; background: {LINE}; margin: 5px 8px; }}
 QToolTip {{ background: {SURFACE_2}; color: {TEXT}; border: 1px solid {LINE_HI}; padding: 4px 6px; }}
 """
+
+
+STYLESHEET = stylesheet()

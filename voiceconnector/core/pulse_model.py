@@ -176,6 +176,22 @@ def stats_html(s: Stats, routing: bool = True) -> str:
     return " &nbsp;·&nbsp; ".join(parts)
 
 
+def _plural(count: int, singular: str, plural: str | None = None) -> str:
+    return singular if count in (0, 1) else (plural or singular + "s")
+
+
+def stats_compact_html(s: Stats, routing: bool = True) -> str:
+    """Les mêmes chiffres en plus court, pour la ligne des onglets : « 6 entrées · 4 sorties · 9/24 câbles ·
+    1 muette » (les muettes n'apparaissent que s'il y en a)."""
+    parts = [f"<b>{s.inputs}</b> {_plural(s.inputs, 'entrée')}"]
+    if routing:
+        parts += [f"<b>{s.outputs}</b> {_plural(s.outputs, 'sortie')}",
+                  f"<b>{s.cables}/{s.cables_total}</b> {_plural(s.cables, 'câble')}"]
+    if s.muted:
+        parts.append(f"<b>{s.muted}</b> {_plural(s.muted, 'muette')}")
+    return " &nbsp;·&nbsp; ".join(parts)
+
+
 # --------------------------------------------------------------------------- #
 # Patchbay : géométrie
 # --------------------------------------------------------------------------- #

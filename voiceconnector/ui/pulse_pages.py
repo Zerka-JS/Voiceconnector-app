@@ -19,8 +19,11 @@ from core import pulse_model as pm
 from core.mixer_model import MixerLevels, MixerParams, StripParams
 from ui import pulse_widgets as pw
 
-CHANNEL_WIDTH = 104
+CHANNEL_WIDTH = 104            # largeur minimale d'une tranche du mixeur (elles s'élargissent avec la fenêtre)
+CHANNEL_MAX_WIDTH = 190
 FADER_HEIGHT = 170
+MATRIX_CELL = 96               # largeur d'une colonne de la matrice (une sortie)
+MATRIX_MAX_WIDTH = 980         # au-delà, la matrice resterait trop éparpillée
 CHANNEL_NAME_WIDTH = CHANNEL_WIDTH - 24
 PAGE_MARGIN = 16               # marge autour de chaque page
 GAP = 12                       # espace entre deux cartes
@@ -175,7 +178,9 @@ class ChannelWidget(QFrame):
         self._ctx = ctx
         self._pan_shown = self._dyn_shown = False
         self.setProperty("kind", "chan")
-        self.setFixedWidth(CHANNEL_WIDTH)
+        self.setMinimumWidth(CHANNEL_WIDTH)
+        self.setMaximumWidth(CHANNEL_MAX_WIDTH)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         box = QVBoxLayout(self)
         box.setContentsMargins(8, 10, 8, 10)
         box.setSpacing(6)
@@ -224,7 +229,10 @@ class ChannelWidget(QFrame):
                 "GATE", pm.KNOB_SLIDER_RANGE, lambda v: ctl.set_gate(index, pm.slider_to_knob(v)), "Gate")
             dyn.addWidget(comp_group)
             dyn.addWidget(gate_group)
-            for group in (self.pan_group, self.dyn_group):
+            for group, supported in ((self.pan_group, ctx.pan), (self.dyn_group, ctx.dynamics)):
+                policy = group.sizePolicy()
+                policy.setRetainSizeWhenHidden(bool(supported))   # tranches de même hauteur, envois alignés
+                group.setSizePolicy(policy)
                 group.hide()
                 box.addWidget(group)
             if self.controls.routes:
@@ -319,14 +327,14 @@ class MixerPage(Page):
         for index, name in enumerate(ctx.names):
             channel = ChannelWidget(self._ctl, index, name, ctx.outputs, ctx=ctx)
             self.channels.append(channel)
-            box.addWidget(channel)
+            box.addWidget(channel, 1)
         separator = make_frame("rule")
         separator.setFixedWidth(1)
         box.addWidget(separator)
         self.master = ChannelWidget(self._ctl, len(ctx.names), ctx.master_title.capitalize(), (), ctx=ctx,
                                     master=True)
-        box.addWidget(self.master)
-        box.addStretch(1)
+        box.addWidget(self.master, 1)
+        box.addStretch(0)
         replace_content(self.scroll, row)
 
     def apply_params(self, params: MixerParams, solos: list[bool]) -> None:
@@ -352,7 +360,8 @@ class MixerPage(Page):
 # Matrice
 # --------------------------------------------------------------------------- #
 class MatrixPage(Page):
-    """Une pastille par entrée et par sortie : pleine = câble posé."""
+    """Une ligne par entrée, une colonne par sortie : une pastille pleine = câble posé. La matrice prend
+    toute la largeur de la carte ; survoler une ligne la met en évidence."""
 
     def __init__(self, ctl) -> None:
         super().__init__()
@@ -362,29 +371,76 @@ class MatrixPage(Page):
         layout = page_layout(self)
         card, box = make_card("MATRICE · QUELLE ENTRÉE VA VERS QUELLE SORTIE")
         self.scroll = make_scroll(horizontal=True)
+        self.scroll.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)   # centrée si la fenêtre est large
         box.addWidget(self.scroll, 1)
+        hint = make_label("Clique sur une pastille pour poser ou couper un câble. Pastille pleine : bus A (matériel) · "
+                          "tirets : bus B (virtuel) · pointillés orange : risque de boucle. "
+                          "Clic droit sur une entrée ou une sortie : plus d'options.", dim=True)
+        hint.setWordWrap(True)
+        box.addWidget(hint)
         layout.addWidget(card, 1)
+
+    @staticmethod
+    def _cell(widget: QWidget, align=Qt.AlignmentFlag.AlignCenter) -> QWidget:
+        """Une colonne de largeur fixe : tous les en-têtes et toutes les pastilles tombent pile l'un sous l'autre."""
+        cell = QWidget()
+        cell.setFixedWidth(MATRIX_CELL)
+        box = QVBoxLayout(cell)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(2)
+        box.addWidget(widget, 0, align)
+        return cell
 
     def rebuild(self, ctx: PulseContext) -> None:
         container = QWidget()
-        grid = QGridLayout(container)
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(22)
-        grid.setVerticalSpacing(8)
-        grid.setColumnMinimumWidth(0, 130)
+        container.setMaximumWidth(MATRIX_MAX_WIDTH)
+        column = QVBoxLayout(container)
+        column.setContentsMargins(0, 0, 4, 6)
+        column.setSpacing(8)
         self.dots, self._name_labels = [], []
+        if not ctx.outputs:
+            column.addWidget(make_label("Ce moteur n'a pas de sorties à router.", dim=True))
+            column.addStretch(1)
+            replace_content(self.scroll, container)
+            return
+
+        head = QHBoxLayout()
+        head.setContentsMargins(14, 0, 14, 0)
+        head.setSpacing(0)
+        head.addStretch(1)
         for j, output in enumerate(ctx.outputs):
-            title = make_label(output.bus or output.label, kind="caption", center=True)
-            title.setToolTip(output.title)
-            grid.addWidget(title, 0, j + 1)
+            titles = QWidget()
+            lines = QVBoxLayout(titles)
+            lines.setContentsMargins(0, 0, 0, 0)
+            lines.setSpacing(0)
+            bus = make_label(output.bus or output.label, kind="heading", center=True)
+            name = make_label(pw.elide(output.label, MATRIX_CELL - 8, 10) if output.bus else "", dim=True,
+                              center=True)
+            lines.addWidget(bus)
+            lines.addWidget(name)
+            titles.setToolTip(output.title + "\nClic droit : couper tous les câbles vers cette sortie")
+            titles.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            titles.customContextMenuRequested.connect(
+                lambda pos, j=j, titles=titles: self._ctl.output_menu(j, titles.mapToGlobal(pos)))
+            cell = QWidget()
+            cell.setFixedWidth(MATRIX_CELL)
+            inner = QVBoxLayout(cell)
+            inner.setContentsMargins(0, 0, 0, 0)
+            inner.addWidget(titles)
+            head.addWidget(cell)
+        column.addLayout(head)
+
         for i, name in enumerate(ctx.names):
+            row = make_frame("row")
+            line = QHBoxLayout(row)
+            line.setContentsMargins(14, 8, 14, 8)
+            line.setSpacing(0)
             label = make_label(name, kind="title")
-            label.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-            label.customContextMenuRequested.connect(
-                lambda pos, i=i, label=label: self._ctl.strip_menu(i, label.mapToGlobal(pos)))
+            label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            label.setToolTip(name)
             self._name_labels.append(label)
-            grid.addWidget(label, i + 1, 0)
-            row = []
+            line.addWidget(label, 1)
+            dots = []
             for j, output in enumerate(ctx.outputs):
                 dot = pw.toggle_button("", kind="dot", tip=f"{name} → {output.title}", bus=output.kind)
                 if pm.is_loop_risk(i < len(ctx.virtual) and ctx.virtual[i], output):
@@ -395,11 +451,14 @@ class MatrixPage(Page):
                 dot.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
                 dot.customContextMenuRequested.connect(
                     lambda pos, i=i, dot=dot: self._ctl.strip_menu(i, dot.mapToGlobal(pos)))
-                row.append(dot)
-                grid.addWidget(dot, i + 1, j + 1, Qt.AlignmentFlag.AlignCenter)
-            self.dots.append(row)
-        grid.setColumnStretch(len(ctx.outputs) + 1, 1)
-        grid.setRowStretch(len(ctx.names) + 1, 1)
+                dots.append(dot)
+                line.addWidget(self._cell(dot))
+            self.dots.append(dots)
+            row.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            row.customContextMenuRequested.connect(
+                lambda pos, i=i, row=row: self._ctl.strip_menu(i, row.mapToGlobal(pos)))
+            column.addWidget(row)
+        column.addStretch(1)
         replace_content(self.scroll, container)
 
     def apply_params(self, params: MixerParams, solos: list[bool]) -> None:
@@ -648,7 +707,7 @@ class DashboardPage(Page):
         head.addWidget(make_label("CONSOLE · ACTIONS", kind="caption"))
         head.addStretch(1)
         clear = QPushButton("VIDER")
-        clear.setProperty("kind", "tiny")
+        clear.setProperty("kind", "ghost")
         clear.clicked.connect(lambda _checked=False: ctl.clear_log())
         head.addWidget(clear)
         left_box.addLayout(head)

@@ -20,7 +20,6 @@ fermeture. Les chemins, l'édition de Voicemeeter et le mode demandent un redém
 from __future__ import annotations
 
 import logging
-import shutil
 from pathlib import Path
 from typing import Callable
 
@@ -32,7 +31,7 @@ from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QCheckBox, QColorD
                                QLineEdit, QPushButton, QRadioButton, QSlider, QTabWidget,
                                QVBoxLayout, QWidget)
 
-from core import config
+from core import config, wallpaper
 from core.process_manager import is_blank_project
 from core.effects import HOST_APO, HOST_FLSTUDIO, HOST_REAPER, HOSTS, host_kind
 from core.session_coordinator import SessionCoordinator
@@ -45,8 +44,8 @@ from ui.project_dialog import default_project
 
 log = logging.getLogger(__name__)
 
-IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.bmp *.webp *.gif)"
-BACKGROUND_STEM = "background"
+IMAGE_FILTER = wallpaper.IMAGE_FILTER
+BACKGROUND_STEM = wallpaper.STEM
 
 # Onglets, dans l'ordre : clé (pour ouvrir les réglages sur l'un d'eux) → titre
 SETTINGS_TAB_GENERAL = "general"
@@ -846,23 +845,13 @@ class SettingsDialog(QDialog):
     def set_background(self, source: Path) -> None:
         """Copie l'image dans %APPDATA%/VoiceConnector (elle reste valable même si
         l'original est déplacé) et l'applique."""
-        target = config.app_data_dir() / f"{BACKGROUND_STEM}{source.suffix.lower()}"
-        self._remove_background_files(keep=target if source.resolve() == target.resolve() else None)
-        if source.resolve() != target.resolve():
-            shutil.copyfile(source, target)
-        self._set_ui("background_image", target.name)
+        self._set_ui("background_image", wallpaper.install(source))
         self._show_background()
 
     def _clear_background(self) -> None:
-        self._remove_background_files()
+        wallpaper.remove_files()
         self._set_ui("background_image", "")
         self._show_background()
-
-    @staticmethod
-    def _remove_background_files(keep: Path | None = None) -> None:
-        for old in config.app_data_dir().glob(f"{BACKGROUND_STEM}.*"):
-            if keep is None or old != keep:
-                old.unlink(missing_ok=True)
 
     def _show_background(self) -> None:
         name = self._cfg.get("ui", {}).get("background_image", "")

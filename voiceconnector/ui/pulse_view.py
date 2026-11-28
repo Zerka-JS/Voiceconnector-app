@@ -1,10 +1,14 @@
 """
 Écran principal de VoiceConnector, branché sur les moteurs.
 
-Il remplace la console comme écran d'accueil : en-tête (logo, état, redémarrage du moteur, réglages,
-MUTE TOUT), onglets (Tableau de bord, Patchbay, Mixeur, Matrice, Effets, Paramètres), puis en bas une
-barre d'état avec les presets et le journal des actions. La console d'origine n'est plus affichée : elle
-tourne en arrière-plan et pilote les moteurs ; ses réglages détaillés restent dans la fenêtre « Réglages ».
+Il remplace la console comme écran d'accueil : en-tête (logo, état, presets, redémarrage du moteur,
+MUTE TOUT) et onglets (Tableau de bord, Patchbay, Mixeur, Matrice, Effets, Paramètres) avec les chiffres
+du moment. Le journal des actions est sur le tableau de bord. La console d'origine n'est plus affichée :
+elle tourne en arrière-plan et pilote les moteurs ; ses réglages détaillés restent dans la fenêtre
+« Réglages ».
+
+L'écran peint lui-même son fond : image choisie par l'utilisateur (cadrée pour remplir, assombrie) ou
+dégradé bleu nuit. Les cartes sont translucides quand on baisse « l'opacité des panneaux ».
 
 La vue ne garde aucune logique de mixage : chaque action part vers le moteur (`vm`) ou vers la fenêtre
 principale (solo, muet global, effets), et l'état affiché vient des paramètres et niveaux que les moteurs
@@ -16,11 +20,12 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import QTimer, Qt
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QHBoxLayout, QInputDialog, QLabel,
-                               QLineEdit, QPlainTextEdit, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtCore import QPoint, QPointF, QRectF, QTimer, Qt
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPixmap, QRadialGradient
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+                               QPushButton, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
-from core import config
+from core import config, wallpaper
 from core import pulse_model as pm
 from core.mixer_model import MixerLevels, MixerParams, clamp_gain
 from core.process_manager import is_blank_project
@@ -33,10 +38,10 @@ from ui import pulse_widgets as pw
 log = logging.getLogger(__name__)
 
 LOG_REFRESH_MS = 60            # le journal se redessine au plus tous les 60 ms
-FOOTER_LOG_LINES = 40
-FOOTER_HEIGHT = 78
 LOGO_HEIGHT = 38
-STATUS_TEXT_WIDTH = 260        # au-delà, le texte d'état est raccourci (la bulle d'aide garde tout)
+STATUS_TEXT_WIDTH = 220        # au-delà, le texte d'état est raccourci (la bulle d'aide garde tout)
+IMAGE_MAX_SIDE = 2560          # une image plus grande est réduite une fois pour toutes (redessin plus rapide)
+TOP_SHADE_HEIGHT = 170         # voile sombre sous l'en-tête d'une image : le texte reste lisible
 BRAND_HTML = (f'<span style="color:{style.BLUE_SOFT}">VOICE</span>'
               f'<span style="color:{style.TEAL}; font-weight:500">CONNECTOR</span>')
 
@@ -56,8 +61,12 @@ class PulseView(QWidget):
     def __init__(self, window) -> None:
         super().__init__(window)
         self.setObjectName("pulseView")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)   # sinon le fond du QSS n'est pas peint
-        self.setStyleSheet(f"#pulseView {{ background: {style.BG}; }}")
+        self._image: QPixmap | None = None           # fond d'écran choisi (déjà réduit si énorme)
+        self._image_stamp: tuple | None = None       # (fichier, date, taille) de l'image chargée : relue si elle change
+        self._scaled: tuple[tuple[int, int, float], QPixmap] | None = None     # image cadrée (taille → pixmap)
+        self._darkness = wallpaper.DEFAULT_DARKNESS
+        self._opacity = wallpaper.DEFAULT_PANEL_OPACITY
+        self._skinned: list[QWidget] = []
         self._w = window
         self._vm = window._vm
         self.host = window._reaper
@@ -74,6 +83,7 @@ class PulseView(QWidget):
         self._log_timer.setInterval(LOG_REFRESH_MS)
         self._log_timer.timeout.connect(self._show_log)
         self.log_model.subscribe(self._log_timer.start)
+        self._load_appearance()
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -94,7 +104,6 @@ class PulseView(QWidget):
             self._skin(page)
             self.stack.addWidget(page)
         root.addWidget(self.stack, 1)
-        root.addWidget(self._build_footer())
         self._panels: list[pages.Page] = [self.dash, self.patch, self.mixer, self.matrix, self.effects,
                                           self.settings]
 
@@ -104,10 +113,102 @@ class PulseView(QWidget):
         self.log("VoiceConnector prêt.")
 
     # ------------------------------------------------------------ construction
-    @staticmethod
-    def _skin(widget: QWidget) -> QWidget:
-        widget.setStyleSheet(style.STYLESHEET)
+    def _skin(self, widget: QWidget) -> QWidget:
+        widget.setStyleSheet(style.stylesheet(self._opacity))
+        self._skinned.append(widget)
         return widget
+
+    # ------------------------------------------------------------------- fond
+    def _load_appearance(self) -> bool:
+        """Relit le fond d'écran, l'assombrissement et l'opacité des panneaux dans la config.
+        Renvoie True si l'opacité a changé (les feuilles de style sont alors à refaire)."""
+        ui = self._cfg.get("ui", {})
+        path = wallpaper.current(self._cfg)
+        try:
+            info = path.stat() if path is not None else None
+        except OSError:
+            path, info = None, None
+        stamp = (str(path), info.st_mtime_ns, info.st_size) if path is not None and info is not None else None
+        if stamp != self._image_stamp:             # l'assombrissement se règle au curseur : pas de relecture à chaque cran
+            self._image_stamp = stamp
+            pixmap = QPixmap(str(path)) if path is not None else None
+            if pixmap is not None and not pixmap.isNull():
+                if max(pixmap.width(), pixmap.height()) > IMAGE_MAX_SIDE:
+                    pixmap = pixmap.scaled(IMAGE_MAX_SIDE, IMAGE_MAX_SIDE, Qt.AspectRatioMode.KeepAspectRatio,
+                                           Qt.TransformationMode.SmoothTransformation)
+                self._image = pixmap
+            else:
+                self._image = None
+            self._scaled = None
+        self._darkness = wallpaper.clamp_darkness(ui.get("background_darkness", wallpaper.DEFAULT_DARKNESS))
+        opacity = wallpaper.clamp_opacity(ui.get("panel_opacity", wallpaper.DEFAULT_PANEL_OPACITY))
+        changed = abs(opacity - self._opacity) > 1e-3
+        self._opacity = opacity
+        return changed
+
+    def apply_appearance(self) -> None:
+        """Appelée quand le fond ou l'opacité changent (réglages de l'écran ou fenêtre « Réglages »)."""
+        if self._load_appearance():
+            sheet = style.stylesheet(self._opacity)
+            for widget in self._skinned:
+                widget.setStyleSheet(sheet)
+        self.update()
+
+    def has_wallpaper(self) -> bool:
+        return self._image is not None
+
+    def wallpaper_path(self) -> Path | None:
+        return wallpaper.current(self._cfg)
+
+    def _cover(self) -> tuple[QPixmap, float, float] | None:
+        """L'image cadrée pour remplir la fenêtre (centrée), avec le décalage où la poser."""
+        if self._image is None:
+            return None
+        ratio = self.devicePixelRatioF()
+        key = (self.width(), self.height(), ratio)
+        if self._scaled is None or self._scaled[0] != key:
+            target = self.size() * ratio
+            pixmap = self._image.scaled(target, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                                        Qt.TransformationMode.SmoothTransformation)
+            pixmap.setDevicePixelRatio(ratio)
+            self._scaled = (key, pixmap)
+        pixmap = self._scaled[1]
+        return pixmap, (self.width() - pixmap.width() / ratio) / 2, (self.height() - pixmap.height() / ratio) / 2
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        self._scaled = None
+        super().resizeEvent(event)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        width, height = self.width(), self.height()
+        painter.fillRect(self.rect(), QColor(style.BG))
+        cover = self._cover()
+        if cover is not None:
+            pixmap, x, y = cover
+            painter.drawPixmap(QPointF(x, y), pixmap)
+            shade = QColor(style.BG)
+            shade.setAlphaF(self._darkness)
+            painter.fillRect(self.rect(), shade)
+            top = QLinearGradient(0.0, 0.0, 0.0, float(TOP_SHADE_HEIGHT))
+            strong = QColor(style.BG)
+            strong.setAlphaF(0.55)
+            clear = QColor(style.BG)
+            clear.setAlphaF(0.0)
+            top.setColorAt(0.0, strong)
+            top.setColorAt(1.0, clear)
+            painter.fillRect(QRectF(0.0, 0.0, float(width), float(TOP_SHADE_HEIGHT)), top)
+            return
+        # Sans image : deux halos très doux (bleu en haut à gauche, turquoise en bas à droite)
+        for (cx, cy), color, alpha in (((0.12, 0.0), style.BLUE, 0.22), ((0.95, 1.0), style.TEAL, 0.10)):
+            halo = QRadialGradient(QPointF(width * cx, height * cy), max(width, height) * 0.75)
+            tint = QColor(color)
+            tint.setAlphaF(alpha)
+            none = QColor(color)
+            none.setAlphaF(0.0)
+            halo.setColorAt(0.0, tint)
+            halo.setColorAt(1.0, none)
+            painter.fillRect(self.rect(), halo)
 
     def _build_header(self) -> QWidget:
         header = self._skin(QWidget())
@@ -143,14 +244,18 @@ class PulseView(QWidget):
         pill_row.addWidget(self.status_label)
         top.addWidget(pill)
         top.addSpacing(6)
-        self.restart_button = QPushButton("REDÉMARRER MOTEUR")
+        self.presets_button = QPushButton("PRESETS  ▾")
+        self.presets_button.setToolTip("Enregistrer l'état de la console, ou en rappeler un")
+        self.presets_button.clicked.connect(lambda _checked=False: self.presets_menu())
+        self.restart_button = QPushButton("REDÉMARRER")
         self.restart_button.setToolTip("Relance le moteur audio de Voicemeeter (en cas de craquements)")
         self.restart_button.clicked.connect(lambda _checked=False: self.restart_engine())
         self.mute_all_button = QPushButton("MUTE TOUT")
         self.mute_all_button.setProperty("kind", "red")
         self.mute_all_button.setToolTip("Coupe (ou rétablit) toutes les entrées")
         self.mute_all_button.clicked.connect(lambda _checked=False: self.mute_all())
-        for button in (self.restart_button, self.mute_all_button):
+        self.preset_widgets = (self.presets_button,)     # sans Voicemeeter (mode autonome) : pas de presets
+        for button in (self.presets_button, self.restart_button, self.mute_all_button):
             top.addWidget(button)
         column.addLayout(top)
 
@@ -172,49 +277,14 @@ class PulseView(QWidget):
             self._tab_buttons[tab] = button
             tabs.addWidget(button)
         tabs_row.addWidget(segmented)
-        tabs_row.addStretch(1)
-        column.addLayout(tabs_row)
-        return header
-
-    def _build_footer(self) -> QWidget:
-        """Bas de fenêtre : barre d'état (chiffres à gauche, presets à droite) puis journal des actions."""
-        dock = self._skin(pages.make_frame("dock"))
-        column = QVBoxLayout(dock)
-        column.setContentsMargins(pages.PAGE_MARGIN, 10, pages.PAGE_MARGIN, 12)
-        column.setSpacing(8)
-
-        row = QHBoxLayout()
-        row.setSpacing(6)
         self.stats_label = pages.make_label("", kind="stats")
         self.stats_label.setTextFormat(Qt.TextFormat.RichText)
-        row.addWidget(self.stats_label)
-        row.addStretch(1)
-        self.preset_name = QLineEdit()
-        self.preset_name.setPlaceholderText("nom du preset")
-        self.preset_name.setMaxLength(pm.PRESET_NAME_MAX)
-        self.preset_name.setFixedWidth(160)
-        self.preset_name.returnPressed.connect(self.save_preset)
-        save = QPushButton("SAUVER")
-        save.clicked.connect(lambda _checked=False: self.save_preset())
-        self.preset_combo = QComboBox()
-        self.preset_combo.setMinimumWidth(150)
-        load = QPushButton("CHARGER")
-        load.clicked.connect(lambda _checked=False: self.load_preset())
-        delete = QPushButton("✕")
-        delete.setFixedWidth(36)
-        delete.setToolTip("Supprimer le preset choisi")
-        delete.clicked.connect(lambda _checked=False: self.delete_preset())
-        self.preset_widgets = (self.preset_name, save, self.preset_combo, load, delete)
-        for widget in self.preset_widgets:
-            row.addWidget(widget)
-        column.addLayout(row)
-
-        self.footer = QPlainTextEdit()
-        self.footer.setReadOnly(True)
-        self.footer.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-        self.footer.setFixedHeight(FOOTER_HEIGHT)
-        column.addWidget(self.footer)
-        return dock
+        self.stats_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        # Ignored : le texte ne force jamais la fenêtre à s'élargir, il prend la place qui reste à droite des onglets
+        self.stats_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        tabs_row.addWidget(self.stats_label, 1)
+        column.addLayout(tabs_row)
+        return header
 
     # ---------------------------------------------------------------- données
     def _section(self) -> dict:
@@ -310,7 +380,8 @@ class PulseView(QWidget):
 
     def _update_bar(self) -> None:
         ctx = self.ctx
-        html = pm.stats_html(pm.stats(self._params, len(ctx.names), len(ctx.outputs)), routing=ctx.routing)
+        html = pm.stats_compact_html(pm.stats(self._params, len(ctx.names), len(ctx.outputs)),
+                                     routing=ctx.routing)
         self.stats_label.setText(html.replace("<b>", f'<span style="color:{style.TEXT}; font-weight:600">')
                                      .replace("</b>", "</span>"))
         params = self._params
@@ -338,7 +409,6 @@ class PulseView(QWidget):
 
     def _show_log(self) -> None:
         self.dash.show_log(self.log_model.text())
-        self.footer.setPlainText(self.log_model.text(FOOTER_LOG_LINES))
 
     # --------------------------------------------------- commandes vers les moteurs
     def _name(self, index: int) -> str:
@@ -441,6 +511,49 @@ class PulseView(QWidget):
     def reset_window(self) -> None:
         self._w.reset_window_size()
 
+    # ------------------------------------------------------- fond d'écran
+    def ui_value(self, key: str, default=None):
+        return self._cfg.get("ui", {}).get(key, default)
+
+    def set_wallpaper(self, source: str) -> bool:
+        """Choisit une image de fond : copiée dans %APPDATA%/VoiceConnector, appliquée tout de suite.
+        Au premier fond, les panneaux deviennent un peu translucides pour qu'on voie l'image."""
+        if QPixmap(source).isNull():
+            self.log(f"Image illisible : {Path(source).name}")
+            return False
+        try:
+            name = wallpaper.install(source)
+        except OSError as exc:
+            log.error("Fond d'écran non copié : %s", exc)
+            self.log("Fond d'écran : copie impossible")
+            return False
+        ui = self._cfg.setdefault("ui", {})
+        first = not ui.get("background_image")
+        ui["background_image"] = name
+        if first and wallpaper.clamp_opacity(ui.get("panel_opacity", 1.0)) >= 0.95:
+            ui["panel_opacity"] = wallpaper.GLASS_OPACITY
+        self._w._save_config()
+        self.apply_appearance()
+        self.settings.refresh_appearance()
+        self.log("Fond d'écran changé")
+        return True
+
+    def clear_wallpaper(self) -> None:
+        wallpaper.remove_files()
+        self._cfg.setdefault("ui", {})["background_image"] = ""
+        self._w._save_config()
+        self.apply_appearance()
+        self.settings.refresh_appearance()
+        self.log("Fond d'écran retiré")
+
+    def set_look(self, key: str, value: float, save: bool = True) -> None:
+        """« background_darkness » ou « panel_opacity » : s'applique en direct, s'enregistre au relâchement
+        du curseur (`save`) pour ne pas écrire la config à chaque pixel."""
+        self._cfg.setdefault("ui", {})[key] = float(value)
+        self.apply_appearance()
+        if save:
+            self._w._save_config()
+
     def updates_available(self) -> bool:
         updater = getattr(self._w, "_updater", None)
         return bool(updater is not None and updater.enabled)
@@ -516,29 +629,52 @@ class PulseView(QWidget):
             self.fx_remove(index, fx_index)
 
     # ------------------------------------------------------------------ presets
-    def _refresh_presets(self, select: str | None = None) -> None:
-        names = self.presets.names()
-        current = select or self.preset_combo.currentText()
-        self.preset_combo.clear()
-        self.preset_combo.addItems(names)
-        if current in names:
-            self.preset_combo.setCurrentIndex(names.index(current))
+    def _refresh_presets(self) -> None:
+        count = len(self.presets.names())
+        self.presets_button.setToolTip(
+            f"{count} preset{'s' if count > 1 else ''} enregistré{'s' if count > 1 else ''} : "
+            "clic pour en rappeler un ou enregistrer l'état actuel" if count
+            else "Enregistrer l'état de la console (gains, muets, câbles…) pour le rappeler plus tard")
 
-    def save_preset(self) -> None:
+    def presets_menu(self) -> None:
+        """Menu du bouton PRESETS : rappeler, enregistrer l'état actuel, supprimer."""
+        names = self.presets.names()
+        items = [pm.header("RAPPELER")]
+        items += [pm.item(name, f"load:{name}") for name in names]
+        items += [pm.SEP, pm.item("Enregistrer l'état actuel…", "save")]
+        if names:
+            items += [pm.SEP, pm.header("SUPPRIMER")]
+            items += [pm.item(f"✕   {name}", f"delete:{name}") for name in names]
+        key = pw.run_menu(self, items, self.presets_button.mapToGlobal(QPoint(0, self.presets_button.height() + 4)))
+        if not key:
+            return
+        if key == "save":
+            self.ask_preset_name()
+        elif key.startswith("load:"):
+            self.load_preset(key[5:])
+        elif key.startswith("delete:"):
+            self.delete_preset(key[7:])
+
+    def ask_preset_name(self) -> None:
+        text, accepted = QInputDialog.getText(self, "Enregistrer un preset", "Nom du preset :",
+                                              QLineEdit.EchoMode.Normal, "")
+        if accepted:
+            self.save_preset(text)
+
+    def save_preset(self, name: str) -> None:
         if self._params is None:
             self.log("Preset : la console n'a pas encore d'état à sauver")
             return
         try:
-            name = self.presets.save(self.preset_name.text(), self._params)
+            name = self.presets.save(name, self._params)
         except ValueError:
             self.log("Preset : donne-lui un nom")
             return
         self._w._save_config()
-        self._refresh_presets(select=name)
+        self._refresh_presets()
         self.log(f"Preset sauvé : {name}")
 
-    def load_preset(self) -> None:
-        name = self.preset_combo.currentText()
+    def load_preset(self, name: str) -> None:
         state = self.presets.get(name) if name else None
         if state is None:
             self.log("Aucun preset à charger")
@@ -546,8 +682,7 @@ class PulseView(QWidget):
         self._vm.apply_state(state)
         self.log(f"Preset chargé : {name}")
 
-    def delete_preset(self) -> None:
-        name = self.preset_combo.currentText()
+    def delete_preset(self, name: str) -> None:
         if name and self.presets.delete(name):
             self._w._save_config()
             self._refresh_presets()

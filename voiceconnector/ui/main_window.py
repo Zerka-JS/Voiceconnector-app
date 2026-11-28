@@ -1251,6 +1251,7 @@ class MainWindow(QMainWindow):
             theme_changed = True
         self.background.set_image(background_image_path(self._cfg),
                                   float(ui_cfg.get("background_darkness", DEFAULT_DARKNESS)))
+        self._pulse_call("apply_appearance")      # l'écran principal peint son propre fond
         app = QApplication.instance()
         if app is not None:
             styles.refresh(app, float(ui_cfg.get("panel_opacity", DEFAULT_PANEL_OPACITY)))

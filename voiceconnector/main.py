@@ -920,8 +920,7 @@ def _selftest_pulse(report: list[str], window: MainWindow, pump, capture, image:
             if bool(window._params.strips[0].routes[0]) == before:
                 problems.append("Écran principal : le câble n'arrive pas au moteur")
             pulse.set_route(0, 0, before)
-        pulse.preset_name.setText("selftest")
-        pulse.save_preset()
+        pulse.save_preset("selftest")
         if "selftest" not in pulse.presets.names():
             problems.append("Écran principal : preset non enregistré")
         pulse.presets.delete("selftest")

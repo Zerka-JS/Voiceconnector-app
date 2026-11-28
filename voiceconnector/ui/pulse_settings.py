@@ -1,8 +1,9 @@
 """
 Onglet PARAMÈTRES de l'écran principal : les réglages de l'application (et pas seulement de la console).
 
-Cinq catégories à gauche, leurs cartes à droite :
+Six catégories à gauche, leurs cartes à droite :
 - APPLICATION : fenêtre (zone de notification, taille), mises à jour, version ;
+- APPARENCE : fond d'écran (image, assombrissement) et opacité des panneaux ;
 - AUDIO : moteur audio, mode et logiciel suivi, projet d'effets ;
 - ENTRÉES : le nom de chaque entrée (repris partout : mixeur, REAPER, Voicemeeter) ;
 - STUDIO & MUSIQUE : fenêtre Studio et Mode musical ;
@@ -14,21 +15,25 @@ principale, laquelle enregistre la config.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-                               QPushButton, QStackedWidget, QVBoxLayout, QWidget)
+from pathlib import Path
 
-from core import config
+from PySide6.QtCore import QRect, QRectF, Qt
+from PySide6.QtGui import QPainter, QPainterPath, QPixmap
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel,
+                               QLineEdit, QPushButton, QSlider, QStackedWidget, QVBoxLayout, QWidget)
+
+from core import config, wallpaper
 from ui import pulse_pages as pages
 from ui.settings_dialog import (SETTINGS_TAB_APPEARANCE, SETTINGS_TAB_AUDIO, SETTINGS_TAB_CHANNELS,
                                 SETTINGS_TAB_COLORS, SETTINGS_TAB_LAYOUT)
 
-SECTION_APP, SECTION_AUDIO, SECTION_INPUTS, SECTION_STUDIO, SECTION_ADVANCED = (
-    "app", "audio", "inputs", "studio", "advanced")
+SECTION_APP, SECTION_LOOK, SECTION_AUDIO, SECTION_INPUTS, SECTION_STUDIO, SECTION_ADVANCED = (
+    "app", "look", "audio", "inputs", "studio", "advanced")
 SECTIONS: tuple[tuple[str, str], ...] = (
-    (SECTION_APP, "Application"), (SECTION_AUDIO, "Audio"), (SECTION_INPUTS, "Entrées"),
-    (SECTION_STUDIO, "Studio & musique"), (SECTION_ADVANCED, "Avancé"))
+    (SECTION_APP, "Application"), (SECTION_LOOK, "Apparence"), (SECTION_AUDIO, "Audio"),
+    (SECTION_INPUTS, "Entrées"), (SECTION_STUDIO, "Studio & musique"), (SECTION_ADVANCED, "Avancé"))
 SIDEBAR_WIDTH = 210
+PREVIEW_SIZE = (208, 117)      # aperçu du fond d'écran (16/9)
 NAME_MAX = 30                  # comme `MainWindow.rename_strip`
 
 
@@ -80,7 +85,8 @@ class SettingsPage(pages.Page):
         self._buttons: dict[str, QPushButton] = {}
         self.stack = QStackedWidget()
         self._pages: dict[str, QWidget] = {}
-        builders = {SECTION_APP: self._build_app, SECTION_AUDIO: self._build_audio,
+        builders = {SECTION_APP: self._build_app, SECTION_LOOK: self._build_look,
+                    SECTION_AUDIO: self._build_audio,
                     SECTION_INPUTS: self._build_inputs, SECTION_STUDIO: self._build_studio,
                     SECTION_ADVANCED: self._build_advanced}
         for key, title in SECTIONS:
@@ -163,6 +169,118 @@ class SettingsPage(pages.Page):
         box.addWidget(_hint(f"Développé par {config.APP_AUTHORS}. Console de mixage pour Voicemeeter, "
                             "REAPER et les logiciels de musique."))
         column.addStretch(1)
+
+    # ------------------------------------------------------------- APPARENCE
+    def _build_look(self, column: QVBoxLayout) -> None:
+        box = self._card(column, "FOND D'ÉCRAN")
+        row = QHBoxLayout()
+        row.setSpacing(16)
+        self.wallpaper_preview = QLabel()
+        self.wallpaper_preview.setFixedSize(*PREVIEW_SIZE)
+        self.wallpaper_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.wallpaper_preview.setProperty("kind", "preview")
+        row.addWidget(self.wallpaper_preview, 0, Qt.AlignmentFlag.AlignTop)
+        text = QVBoxLayout()
+        text.setSpacing(6)
+        text.addWidget(pages.make_label("Image d'arrière-plan", kind="title"))
+        self.wallpaper_status = _hint("")
+        text.addWidget(self.wallpaper_status)
+        text.addStretch(1)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        self.wallpaper_choose = _button("CHOISIR UNE IMAGE…", self._choose_wallpaper,
+                                        "PNG, JPG, BMP ou WebP : elle est copiée dans le dossier de VoiceConnector")
+        self.wallpaper_clear = _button("RETIRER", self._ctl.clear_wallpaper, "Revient au fond d'origine")
+        buttons.addWidget(self.wallpaper_choose)
+        buttons.addWidget(self.wallpaper_clear)
+        buttons.addStretch(1)
+        text.addLayout(buttons)
+        row.addLayout(text, 1)
+        box.addLayout(row)
+
+        box = self._card(column, "LISIBILITÉ")
+        self.darkness_slider, self.darkness_value, line = self._slider_row(
+            "Assombrir l'image", "Plus c'est sombre, plus le texte se lit facilement.",
+            "background_darkness", 0, round(wallpaper.MAX_DARKNESS * 100), wallpaper.DEFAULT_DARKNESS)
+        box.addLayout(line)
+        self.opacity_slider, self.opacity_value, line = self._slider_row(
+            "Opacité des panneaux", "Baisse-la pour voir l'image à travers les cartes.",
+            "panel_opacity", round(wallpaper.MIN_PANEL_OPACITY * 100), 100, wallpaper.DEFAULT_PANEL_OPACITY)
+        box.addLayout(line)
+        box.addWidget(_hint("Les réglages de couleurs et de polices sont dans Avancé › Apparence."))
+        column.addStretch(1)
+        self.refresh_appearance()
+
+    def _slider_row(self, title: str, hint: str, key: str, low: int, high: int, default: float):
+        slider = QSlider(Qt.Orientation.Horizontal)
+        slider.setRange(low, high)
+        slider.setFixedWidth(200)
+        value = pages.make_label("", kind="value")
+        value.setFixedWidth(48)
+        value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        holder = QWidget()
+        line = QHBoxLayout(holder)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(10)
+        line.addWidget(slider)
+        line.addWidget(value)
+        slider.valueChanged.connect(
+            lambda number, key=key, value=value, slider=slider: self._on_look(key, number, value, slider))
+        slider.sliderReleased.connect(lambda key=key, slider=slider: self._ctl.set_look(key, slider.value() / 100))
+        return slider, value, _row(title, hint, holder)
+
+    def _on_look(self, key: str, number: int, value: QLabel, slider: QSlider) -> None:
+        value.setText(f"{number} %")
+        self._ctl.set_look(key, number / 100, save=not slider.isSliderDown())     # enregistré au relâchement
+
+    def _choose_wallpaper(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Choisir une image d'arrière-plan", str(Path.home()),
+                                              wallpaper.IMAGE_FILTER)
+        if path:
+            self._ctl.set_wallpaper(path)
+
+    def refresh_appearance(self) -> None:
+        """Remet les curseurs, l'aperçu et les boutons d'accord avec la config."""
+        image = self._ctl.wallpaper_path()
+        pixmap = QPixmap(str(image)) if image is not None else None
+        has_image = pixmap is not None and not pixmap.isNull()
+        for slider, value, key, default in (
+                (self.darkness_slider, self.darkness_value, "background_darkness", wallpaper.DEFAULT_DARKNESS),
+                (self.opacity_slider, self.opacity_value, "panel_opacity", wallpaper.DEFAULT_PANEL_OPACITY)):
+            number = round((wallpaper.clamp_opacity if key == "panel_opacity" else wallpaper.clamp_darkness)(
+                self._ctl.ui_value(key, default)) * 100)
+            slider.blockSignals(True)
+            slider.setValue(number)
+            slider.blockSignals(False)
+            value.setText(f"{number} %")
+        self.darkness_slider.setEnabled(has_image)
+        self.wallpaper_clear.setEnabled(has_image)
+        if has_image and pixmap is not None:
+            self.wallpaper_preview.setPixmap(self._thumbnail(pixmap))
+            self.wallpaper_status.setText("Image personnalisée. Elle est cadrée pour remplir la fenêtre.")
+        else:
+            self.wallpaper_preview.setPixmap(QPixmap())
+            self.wallpaper_preview.setText("Fond d'origine")
+            self.wallpaper_status.setText("Aucune image : fond bleu nuit de VoiceConnector. "
+                                          "Choisis une photo ou une illustration pour personnaliser l'écran.")
+
+    @staticmethod
+    def _thumbnail(pixmap: QPixmap) -> QPixmap:
+        """L'image cadrée en 16/9 aux coins arrondis, à la taille de l'aperçu (moins la bordure)."""
+        width, height = PREVIEW_SIZE[0] - 2, PREVIEW_SIZE[1] - 2
+        cover = pixmap.scaled(width, height, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                              Qt.TransformationMode.SmoothTransformation)
+        cover = cover.copy(QRect((cover.width() - width) // 2, (cover.height() - height) // 2, width, height))
+        thumb = QPixmap(width, height)
+        thumb.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(thumb)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(0, 0, width, height), 9, 9)
+        painter.setClipPath(path)
+        painter.drawPixmap(0, 0, cover)
+        painter.end()
+        return thumb
 
     # ---------------------------------------------------------------- AUDIO
     def _build_audio(self, column: QVBoxLayout) -> None:
@@ -265,6 +383,7 @@ class SettingsPage(pages.Page):
 
     def showEvent(self, event) -> None:  # noqa: N802
         self.refresh_music()
+        self.refresh_appearance()        # le fond a pu changer dans la fenêtre des réglages complets
         super().showEvent(event)
 
     # ----------------------------------------------------------------- AVANCÉ

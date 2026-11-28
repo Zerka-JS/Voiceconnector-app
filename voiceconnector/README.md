@@ -107,12 +107,18 @@ L'écran principal est aux couleurs de VoiceConnector (bleu nuit, accents bleu �
 cartes arrondies, police Inter) et branché sur les moteurs. Onglets : **TABLEAU DE BORD** (entrées, effets, journal),
 **PATCHBAY** (on tire un câble d'une entrée vers une sortie ; un clic sur un câble le coupe), **MIXEUR**,
 **MATRICE**, **EFFETS** et **PARAMÈTRES**. Menu contextuel (clic droit) sur une entrée, un câble ou une sortie ;
-presets (SAUVER / CHARGER) ; bouton REDÉMARRER MOTEUR ; MUTE TOUT.
+bouton **PRESETS** (rappeler, enregistrer l'état actuel, supprimer) ; bouton REDÉMARRER ; MUTE TOUT. Les chiffres du
+moment (entrées, sorties, câbles, entrées muettes) sont à droite des onglets ; il n'y a pas de barre en bas : le
+journal des actions est sur le tableau de bord.
 En mode autonome (sans Voicemeeter), Patchbay et Matrice disparaissent (pas de bus) ainsi que les presets.
 
 L'onglet **PARAMÈTRES** règle l'application entière, par catégorie :
 - **Application** : réduire dans la zone de notification, taille compacte de la fenêtre, mises à jour
   (au démarrage, recherche immédiate), version ;
+- **Apparence** : **fond d'écran** (*Choisir une image…*, aperçu, *Retirer*), assombrissement de l'image et opacité
+  des panneaux (baisse-la pour voir l'image à travers les cartes). Au premier fond choisi, les panneaux passent à
+  78 % d'opacité. Mêmes réglages et même fichier que dans la fenêtre « Réglages » (`ui.background_image`,
+  `ui.background_darkness`, `ui.panel_opacity`) ;
 - **Audio** : état du moteur et redémarrage, mode et logiciel suivi, tampon et périphériques, projet d'effets ;
 - **Entrées** : le nom de chaque entrée (repris dans le mixeur, REAPER et Voicemeeter) ;
 - **Studio & musique** : ouvrir la fenêtre Studio, activer le Mode musical ;
@@ -463,6 +469,7 @@ voiceconnector/
 │   ├── detect_service.py   détection en tâche de fond
 │   ├── mixer_model.py      paramètres et niveaux de la console (sans Qt)
 │   ├── pulse_model.py      logique de l'écran principal (sans Qt) : onglets, câbles, presets, menus
+│   ├── wallpaper.py        fond d'écran (sans Qt) : copie de l'image, assombrissement, opacité des panneaux
 │   └── demo.py             moteurs simulés (--demo, --selftest)
 ├── ui/                     fenêtre, strips, master, knob/fader/VU dessinés, dialogues
 │   ├── main_window.py      fenêtre principale (applique les décisions du coordinateur)

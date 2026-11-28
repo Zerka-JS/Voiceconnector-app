@@ -312,3 +312,22 @@ def test_no_nan_in_geometry_with_degenerate_sizes():
         for outputs in range(0, 3):
             g = pm.PatchGeometry(inputs, outputs)
             assert math.isfinite(g.height) and all(math.isfinite(g.out_y(j)) for j in range(outputs))
+
+
+# ---------------------------------------------------------------- chiffres compacts
+def test_compact_stats_are_short_and_pluralised():
+    one = pm.Stats(inputs=1, outputs=1, cables=1, cables_total=1, muted=0)
+    html = pm.stats_compact_html(one)
+    assert "<b>1</b> entrée" in html and "entrées" not in html and "sorties" not in html
+    many = pm.Stats(inputs=6, outputs=4, cables=9, cables_total=24, muted=2)
+    html = pm.stats_compact_html(many)
+    assert "<b>6</b> entrées" in html and "<b>4</b> sorties" in html
+    assert "<b>9/24</b> câbles" in html and "<b>2</b> muettes" in html
+
+
+def test_compact_stats_hide_muted_when_none_and_routing_when_absent():
+    s = pm.Stats(inputs=3, outputs=0, cables=0, cables_total=0, muted=0)
+    html = pm.stats_compact_html(s, routing=False)
+    assert "muette" not in html and "câble" not in html and "sortie" not in html
+    assert "<b>3</b> entrées" in html
+    assert "muette" in pm.stats_compact_html(pm.Stats(3, 0, 0, 0, 1), routing=False)
