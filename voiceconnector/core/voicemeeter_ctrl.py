@@ -282,7 +282,7 @@ class VoicemeeterController(QObject):
         log.info("Tampon de Voicemeeter : %d échantillons (moteur audio redémarré).", samples)
 
     def restart_engine(self) -> None:
-        """Relance le moteur audio de Voicemeeter (« Redémarrer moteur » de l'interface Pulse)."""
+        """Relance le moteur audio de Voicemeeter (« Redémarrer moteur » de l'écran principal)."""
         self._queue("Command.Restart", 1.0)
         log.info("Moteur audio de Voicemeeter redémarré.")
 

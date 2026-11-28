@@ -89,7 +89,7 @@ sur son insert (désactivable dans ⚙ → Options).
 | Barre d'actions | mode, logiciel suivi (clic = réglages), bouton **Studio**, bouton **Mode musical** (logiciels musicaux seulement) |
 | Bouton ⚙ (Master) | réglages : Général, Canaux, Audio, Mode et thème, Apparence, Couleurs, À propos |
 
-`VoiceConnector.exe --demo` ouvre la console avec des moteurs simulés (sans Voicemeeter ni REAPER)
+`VoiceConnector.exe --demo` ouvre l'application avec des moteurs simulés (sans Voicemeeter ni REAPER)
 pour la découvrir ; `--demo --host flstudio` (ou `apo`, `none`) montre les autres moteurs
 d'effets, et `--demo --mode b` le mode autonome. La démo « voit » FL Studio, Discord et OBS.
 
@@ -99,20 +99,28 @@ Windows : double-clic sur `Lancer.bat` (à la racine du dépôt). Au premier lan
 environnement Python et installe les dépendances (Python 3.11+ requis), puis démarre VoiceConnector.
 `Lancer.bat --demo` ouvre l'application avec des moteurs simulés, sans Voicemeeter ni REAPER ; `Lancer.bat --ui console`
 rouvre la console d'origine. Linux / macOS : `./lancer.sh` (démo seulement).
-Si la vue Pulse ne peut pas se construire, VoiceConnector affiche la console d'origine au lieu de planter.
+Si l'écran principal ne peut pas se construire, VoiceConnector affiche la console d'origine au lieu de planter.
 
-## Interface Pulse
+## Écran principal
 
-L'écran principal reprend l'interface de **Pulse** (noir et blanc, police à chasse fixe), branchée sur
-les moteurs de VoiceConnector. Onglets : **TABLEAU DE BORD** (entrées, effets, journal), **PATCHBAY**
-(on tire un câble d'une entrée vers une sortie ; un clic sur un câble le coupe), **MIXEUR**, **MATRICE**,
-**EFFETS** et **CONSOLE** (la console d'origine, avec tous ses réglages). Menu contextuel (clic droit)
-sur une entrée, un câble ou une sortie ; presets (SAUVER / CHARGER) ; bouton REDÉMARRER MOTEUR ; MUTE TOUT.
+L'écran principal est aux couleurs de VoiceConnector (bleu nuit, accents bleu → turquoise comme le logo,
+cartes arrondies, police Inter) et branché sur les moteurs. Onglets : **TABLEAU DE BORD** (entrées, effets, journal),
+**PATCHBAY** (on tire un câble d'une entrée vers une sortie ; un clic sur un câble le coupe), **MIXEUR**,
+**MATRICE**, **EFFETS** et **PARAMÈTRES**. Menu contextuel (clic droit) sur une entrée, un câble ou une sortie ;
+presets (SAUVER / CHARGER) ; bouton REDÉMARRER MOTEUR ; MUTE TOUT.
 En mode autonome (sans Voicemeeter), Patchbay et Matrice disparaissent (pas de bus) ainsi que les presets.
 
-`--ui console` rouvre directement la console d'origine, `--ui pulse` revient à Pulse (le choix est
-enregistré dans `config.json` : `ui.view`). Les onglets Appareils et OSC de Pulse n'existent pas ici :
-les réglages de VoiceConnector (⚙ RÉGLAGES) les remplacent.
+L'onglet **PARAMÈTRES** règle l'application entière, par catégorie :
+- **Application** : réduire dans la zone de notification, taille compacte de la fenêtre, mises à jour
+  (au démarrage, recherche immédiate), version ;
+- **Audio** : état du moteur et redémarrage, mode et logiciel suivi, tampon et périphériques, projet d'effets ;
+- **Entrées** : le nom de chaque entrée (repris dans le mixeur, REAPER et Voicemeeter) ;
+- **Studio & musique** : ouvrir la fenêtre Studio, activer le Mode musical ;
+- **Avancé** : apparence, couleurs, canaux et tous les réglages détaillés (fenêtre « Réglages »).
+
+La console d'origine n'a plus d'onglet : elle tourne en arrière-plan et pilote les moteurs.
+`--ui console` la réaffiche à la place de l'écran principal, `--ui pulse` revient à l'écran principal (le choix est
+enregistré dans `config.json` : `ui.view`).
 
 ## Deux modes, thèmes, Studio et mode musical
 
@@ -454,7 +462,7 @@ voiceconnector/
 │   ├── fl_sync.py / fl_service.py  synchronisation du mixer de FL Studio (MIDI virtuel)
 │   ├── detect_service.py   détection en tâche de fond
 │   ├── mixer_model.py      paramètres et niveaux de la console (sans Qt)
-│   ├── pulse_model.py      logique de l'interface Pulse (sans Qt) : onglets, câbles, presets, menus
+│   ├── pulse_model.py      logique de l'écran principal (sans Qt) : onglets, câbles, presets, menus
 │   └── demo.py             moteurs simulés (--demo, --selftest)
 ├── ui/                     fenêtre, strips, master, knob/fader/VU dessinés, dialogues
 │   ├── main_window.py      fenêtre principale (applique les décisions du coordinateur)
@@ -462,7 +470,7 @@ voiceconnector/
 │   ├── action_bar.py       barre d'actions (mode, logiciel, Studio, Mode musical)
 │   ├── strip_widget.py / master_widget.py  une strip (carte sombre) ; le Master (casque, musique, VU)
 │   ├── media_widget.py     le lecteur de musique du Master
-│   ├── pulse_view.py       l'interface Pulse (écran principal) ; pulse_pages.py : ses pages ;
+│   ├── pulse_view.py       l'écran principal ; pulse_pages.py : ses pages ; pulse_settings.py : l'onglet Paramètres ;
 │   │                       pulse_widgets.py : VU, curseurs, patchbay ; pulse_style.py : son thème
 │   ├── studio_window.py    la fenêtre Studio (transport, channel rack, playlist)
 │   └── wide_pan.py, backdrops.py  panoramique large, décors des thèmes globaux

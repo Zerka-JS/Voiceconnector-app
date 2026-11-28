@@ -204,7 +204,7 @@ class Toast(QLabel):
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
-        self.mirror = None            # reçoit aussi chaque message (journal de l'interface Pulse)
+        self.mirror = None            # reçoit aussi chaque message (journal de l'écran principal)
         self.setWordWrap(True)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.refresh_style()
@@ -233,7 +233,7 @@ class Toast(QLabel):
             try:
                 self.mirror(text)
             except Exception:                      # le journal ne doit jamais empêcher l'affichage
-                log.exception("Journal Pulse")
+                log.exception("Journal de l'écran principal")
         self.setText(text)
         width = min(560, self.parentWidget().width() - 40)
         self.setFixedWidth(width)
@@ -303,13 +303,13 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(config.APP_NAME)
 
         self.background = Background()
-        # Interface Pulse (par défaut) : la console d'origine devient l'onglet « Console »
+        # Écran principal (par défaut) : la console d'origine devient l'onglet « Console »
         self.pulse: PulseView | None = None
         if str(cfg["ui"].get("view", "pulse")).lower() != "console":
             try:
                 self.pulse = PulseView(self)
-            except Exception:                 # un défaut de la vue Pulse ne doit pas empêcher d'ouvrir la console
-                log.exception("Interface Pulse indisponible : la console d'origine est affichée")
+            except Exception:                 # un défaut de l'écran principal ne doit pas empêcher d'ouvrir la console
+                log.exception("Écran principal indisponible : la console d'origine est affichée")
                 self.background.setParent(None)           # la vue ratée l'a peut-être déjà adoptée
                 self.pulse = None
         self.setCentralWidget(self.pulse if self.pulse is not None else self.background)
@@ -890,13 +890,13 @@ class MainWindow(QMainWindow):
         self._pulse_call("set_status", ok, text, detail)
 
     def _pulse_call(self, method: str, *args) -> None:
-        """Informe l'interface Pulse. Une erreur de cette vue ne doit jamais gêner la console ni les moteurs."""
+        """Informe l'écran principal. Une erreur de cette vue ne doit jamais gêner la console ni les moteurs."""
         if self.pulse is None:
             return
         try:
             getattr(self.pulse, method)(*args)
         except Exception:
-            log.exception("Interface Pulse : %s", method)
+            log.exception("Écran principal : %s", method)
 
     def _on_device(self, device) -> None:
         manage = bool(self._cfg.get("voicemeeter", {}).get("manage_insert", True))

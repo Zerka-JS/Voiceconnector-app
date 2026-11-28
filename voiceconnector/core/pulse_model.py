@@ -1,8 +1,8 @@
 """
-Modèle de l'interface Pulse (données pures, aucun Qt).
+Modèle de l'écran principal de VoiceConnector (données pures, aucun Qt).
 
-L'interface Pulse (onglets Tableau de bord, Patchbay, Mixeur, Matrice, Effets, barre d'état, journal,
-presets, menus contextuels) vient de l'application Pulse ; ses réglages passent par les moteurs de
+L'écran principal (onglets Tableau de bord, Patchbay, Mixeur, Matrice, Effets, barre d'état, journal,
+presets, menus contextuels) passe par les moteurs de
 VoiceConnector (Voicemeeter, mode autonome, REAPER, FL Studio, Equalizer APO). Tout ce qui se calcule
 sans fenêtre est ici, pour être testé sans Qt :
 
@@ -27,11 +27,11 @@ from core.mixer_model import GAIN_MAX_DB, GAIN_MIN_DB, MixerParams, clamp_gain
 # --------------------------------------------------------------------------- #
 # Onglets
 # --------------------------------------------------------------------------- #
-TAB_DASH, TAB_PATCH, TAB_MIX, TAB_MATRIX, TAB_FX, TAB_CONSOLE = (
-    "dash", "patch", "mix", "matrix", "fx", "console")
+TAB_DASH, TAB_PATCH, TAB_MIX, TAB_MATRIX, TAB_FX, TAB_SETTINGS = (
+    "dash", "patch", "mix", "matrix", "fx", "settings")
 TABS: tuple[tuple[str, str], ...] = (
     (TAB_DASH, "TABLEAU DE BORD"), (TAB_PATCH, "PATCHBAY"), (TAB_MIX, "MIXEUR"),
-    (TAB_MATRIX, "MATRICE"), (TAB_FX, "EFFETS"), (TAB_CONSOLE, "CONSOLE"))
+    (TAB_MATRIX, "MATRICE"), (TAB_FX, "EFFETS"), (TAB_SETTINGS, "PARAMÈTRES"))
 TAB_IDS = tuple(tab for tab, _ in TABS)
 ROUTING_TABS = (TAB_PATCH, TAB_MATRIX)       # inutiles sans routage (mode autonome)
 DEFAULT_TAB = TAB_DASH

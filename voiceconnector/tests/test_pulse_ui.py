@@ -1,4 +1,4 @@
-"""L'interface Pulse dans la fenêtre VoiceConnector, en démo (Voicemeeter simulé).
+"""L'écran principal dans la fenêtre VoiceConnector, en démo (Voicemeeter simulé).
 
 On agit comme l'utilisateur (clics, glisser sur le patchbay, presets, menus) et on vérifie ce que
 le moteur en retient : un écran qui ne commande rien serait le pire des bugs."""
@@ -12,6 +12,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 
 from conftest import pump  # noqa: E402
 from core import pulse_model as pm  # noqa: E402
+from ui import pulse_settings  # noqa: E402
 from ui import pulse_widgets as pw  # noqa: E402
 
 
@@ -38,10 +39,12 @@ def strip_of(vm, index):
 # --------------------------------------------------------------------------- #
 # Construction et onglets
 # --------------------------------------------------------------------------- #
-def test_pulse_is_the_central_widget_and_console_is_a_tab(pulse):
+def test_pulse_is_the_central_widget_and_settings_is_a_tab(pulse):
     view, window, _vm = pulse
     assert window.centralWidget() is view
-    assert view.pages[pm.TAB_CONSOLE] is window.background
+    assert view.pages[pm.TAB_SETTINGS] is view.settings
+    assert "console" not in view.pages                  # la console d'origine n'a plus d'onglet
+    assert window.background.parent() is None           # elle tourne en arrière-plan, sans être affichée
 
 
 def test_console_view_keeps_the_original_window(qapp, cfg):
@@ -64,7 +67,7 @@ def test_every_tab_shows_and_is_remembered(pulse, qapp):
         assert view.current_tab() == tab
         assert view.stack.currentWidget() is view.pages[tab]
         assert not view.grab().isNull()
-    assert window._cfg["pulse"]["tab"] == pm.TAB_CONSOLE
+    assert window._cfg["pulse"]["tab"] == pm.TAB_SETTINGS
 
 
 def test_unknown_tab_falls_back_to_the_dashboard(pulse):
@@ -73,11 +76,10 @@ def test_unknown_tab_falls_back_to_the_dashboard(pulse):
     assert view.current_tab() == pm.DEFAULT_TAB
 
 
-def test_console_tab_still_drives_the_engine(pulse, qapp):
-    view, window, vm = pulse
-    view.show_tab(pm.TAB_CONSOLE)
+def test_hidden_console_still_drives_the_engine(pulse, qapp):
+    _view, window, vm = pulse
     pump(qapp, 0.1)
-    assert window.strips and window.strips[0].isVisible()
+    assert window.strips
     window.strips[0].mute.setChecked(not strip_of(vm, 0).mute)
     pump(qapp, 0.1)
     assert strip_of(vm, 0).mute == window.strips[0].mute.isChecked()
@@ -423,3 +425,51 @@ def test_broken_pulse_view_falls_back_to_the_console(qapp, pulse_cfg, monkeypatc
     assert window.pulse is None
     assert window.centralWidget() is window.background
     window.close()
+
+
+# --------------------------------------------------------------------------- #
+# Onglet PARAMÈTRES
+# --------------------------------------------------------------------------- #
+def test_settings_page_shows_every_section(pulse):
+    view, _window, _vm = pulse
+    for key, _title in pulse_settings.SECTIONS:
+        view.settings.show_section(key)
+        assert view.settings.current_section() == key
+    view.settings.show_section("n'importe quoi")
+    assert view.settings.current_section() == pulse_settings.SECTION_APP
+
+
+def test_open_settings_goes_to_the_settings_tab(pulse):
+    view, _window, _vm = pulse
+    view.open_settings(pulse_settings.SECTION_STUDIO)
+    assert view.current_tab() == pm.TAB_SETTINGS
+    assert view.settings.current_section() == pulse_settings.SECTION_STUDIO
+
+
+def test_settings_option_is_written_to_the_config(pulse):
+    view, window, _vm = pulse
+    view.settings.tray_check.setChecked(True)
+    assert window._cfg["ui"]["minimize_to_tray"] is True
+    view.settings.tray_check.setChecked(False)
+    assert window._cfg["ui"]["minimize_to_tray"] is False
+    view.settings.update_check.setChecked(False)
+    assert window._cfg["update"]["check_on_start"] is False
+
+
+def test_renaming_an_input_from_the_settings_reaches_the_app(pulse, qapp):
+    view, window, _vm = pulse
+    assert len(view.settings._name_edits) == len(window.strips)
+    edit = view.settings._name_edits[0]
+    edit.setText("Micro studio")
+    edit.editingFinished.emit()
+    pump(qapp, 0.1)
+    assert window.strips[0].strip_name() == "Micro studio"
+    assert view.ctx.names[0] == "Micro studio"
+
+
+def test_music_mode_checkbox_follows_the_session(pulse):
+    view, window, _vm = pulse
+    view.settings.refresh_music()
+    state = window._session.button()
+    assert view.settings.music_check.isEnabled() == bool(state.visible and state.enabled)
+    assert view.settings.music_check.isChecked() == bool(state.checked)

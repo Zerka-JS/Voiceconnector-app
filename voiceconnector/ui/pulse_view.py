@@ -1,9 +1,10 @@
 """
-Vue Pulse : l'interface de l'application Pulse, branchée sur les moteurs de VoiceConnector.
+Écran principal de VoiceConnector, branché sur les moteurs.
 
-Elle remplace la console comme écran principal : en-tête (marque, état, redémarrage du moteur, réglages,
-MUTE TOUT), onglets (Tableau de bord, Patchbay, Mixeur, Matrice, Effets), barre d'état avec les presets,
-journal des actions. L'onglet « Console » montre la console d'origine de VoiceConnector, inchangée.
+Il remplace la console comme écran d'accueil : en-tête (logo, état, redémarrage du moteur, réglages,
+MUTE TOUT), onglets (Tableau de bord, Patchbay, Mixeur, Matrice, Effets, Paramètres), puis en bas une
+barre d'état avec les presets et le journal des actions. La console d'origine n'est plus affichée : elle
+tourne en arrière-plan et pilote les moteurs ; ses réglages détaillés restent dans la fenêtre « Réglages ».
 
 La vue ne garde aucune logique de mixage : chaque action part vers le moteur (`vm`) ou vers la fenêtre
 principale (solo, muet global, effets), et l'état affiché vient des paramètres et niveaux que les moteurs
@@ -25,6 +26,7 @@ from core.mixer_model import MixerLevels, MixerParams, clamp_gain
 from core.process_manager import is_blank_project
 from core.voicemeeter_ctrl import DEFAULT_ROUTING
 from ui import pulse_pages as pages
+from ui import pulse_settings
 from ui import pulse_style as style
 from ui import pulse_widgets as pw
 
@@ -32,26 +34,30 @@ log = logging.getLogger(__name__)
 
 LOG_REFRESH_MS = 60            # le journal se redessine au plus tous les 60 ms
 FOOTER_LOG_LINES = 40
-FOOTER_HEIGHT = 84
-LOGO_HEIGHT = 34
+FOOTER_HEIGHT = 78
+LOGO_HEIGHT = 38
+STATUS_TEXT_WIDTH = 260        # au-delà, le texte d'état est raccourci (la bulle d'aide garde tout)
+BRAND_HTML = (f'<span style="color:{style.BLUE_SOFT}">VOICE</span>'
+              f'<span style="color:{style.TEAL}; font-weight:500">CONNECTOR</span>')
 
 
 def _logo_file() -> str:
-    """Chemin du logo Pulse (dans l'exécutable comme en développement) ; chaîne vide s'il manque."""
-    for path in (config.resource_path("assets/pulse_logo.png"),
-                 Path(__file__).resolve().parent.parent / "assets" / "pulse_logo.png"):
+    """Chemin du logo VoiceConnector (dans l'exécutable comme en développement) ; chaîne vide s'il manque."""
+    for path in (config.resource_path("assets/voiceconnector_mark.png"),
+                 Path(__file__).resolve().parent.parent / "assets" / "voiceconnector_mark.png"):
         if Path(path).is_file():
             return str(path)
     return ""
 
 
 class PulseView(QWidget):
-    """Écran principal Pulse (widget central de la fenêtre)."""
+    """Écran principal (widget central de la fenêtre)."""
 
     def __init__(self, window) -> None:
         super().__init__(window)
         self.setObjectName("pulseView")
-        self.setStyleSheet(f"#pulseView {{ background: {style.BLACK}; }}")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)   # sinon le fond du QSS n'est pas peint
+        self.setStyleSheet(f"#pulseView {{ background: {style.BG}; }}")
         self._w = window
         self._vm = window._vm
         self.host = window._reaper
@@ -73,30 +79,29 @@ class PulseView(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
         root.addWidget(self._build_header())
-        root.addWidget(self._build_bar())
 
         self.dash = pages.DashboardPage(self)
         self.patch = pages.PatchbayPage(self)
         self.mixer = pages.MixerPage(self)
         self.matrix = pages.MatrixPage(self)
         self.effects = pages.EffectsPage(self)
+        self.settings = pulse_settings.SettingsPage(self)
         self.stack = QStackedWidget()
         self.pages: dict[str, QWidget] = {
             pm.TAB_DASH: self.dash, pm.TAB_PATCH: self.patch, pm.TAB_MIX: self.mixer,
-            pm.TAB_MATRIX: self.matrix, pm.TAB_FX: self.effects,
-            pm.TAB_CONSOLE: window.background}                 # la console d'origine
-        for tab, page in self.pages.items():
-            if tab != pm.TAB_CONSOLE:
-                self._skin(page)
+            pm.TAB_MATRIX: self.matrix, pm.TAB_FX: self.effects, pm.TAB_SETTINGS: self.settings}
+        for page in self.pages.values():
+            self._skin(page)
             self.stack.addWidget(page)
         root.addWidget(self.stack, 1)
         root.addWidget(self._build_footer())
-        self._panels: list[pages.Page] = [self.dash, self.patch, self.mixer, self.matrix, self.effects]
+        self._panels: list[pages.Page] = [self.dash, self.patch, self.mixer, self.matrix, self.effects,
+                                          self.settings]
 
         saved = self._section().get("tab")
         self.show_tab(saved if isinstance(saved, str) else pm.DEFAULT_TAB, remember=False)
         self._refresh_presets()
-        self.log("Interface Pulse prête.")
+        self.log("VoiceConnector prêt.")
 
     # ------------------------------------------------------------ construction
     @staticmethod
@@ -107,42 +112,53 @@ class PulseView(QWidget):
     def _build_header(self) -> QWidget:
         header = self._skin(QWidget())
         column = QVBoxLayout(header)
-        column.setContentsMargins(12, 10, 12, 6)
-        column.setSpacing(8)
+        column.setContentsMargins(pages.PAGE_MARGIN, 14, pages.PAGE_MARGIN, 0)
+        column.setSpacing(12)
 
         top = QHBoxLayout()
-        top.setSpacing(10)
+        top.setSpacing(12)
         logo = _logo_file()
         pixmap = pages.logo_pixmap(logo, LOGO_HEIGHT) if logo else None
         if pixmap is not None:
             picture = QLabel()
             picture.setPixmap(pixmap)
+            picture.setFixedSize(pixmap.size())
             top.addWidget(picture)
         brand = QVBoxLayout()
         brand.setSpacing(0)
-        brand.addWidget(pages.make_label("PULSE", kind="brand"))
-        brand.addWidget(pages.make_label("AUDIO ENGINE · VoiceConnector", dim=True))
+        brand_label = pages.make_label(BRAND_HTML, kind="brand")
+        brand_label.setTextFormat(Qt.TextFormat.RichText)
+        brand.addWidget(brand_label)
+        brand.addWidget(pages.make_label("VOICE & AUDIO CONNECTIVITY", kind="caption"))
         top.addLayout(brand)
         top.addStretch(1)
+
+        pill = pages.make_frame("pill")
+        pill_row = QHBoxLayout(pill)
+        pill_row.setContentsMargins(12, 5, 16, 5)
+        pill_row.setSpacing(8)
         self.led = pw.Led()
         self.status_label = QLabel("…")
-        top.addWidget(self.led)
-        top.addWidget(self.status_label)
+        pill_row.addWidget(self.led)
+        pill_row.addWidget(self.status_label)
+        top.addWidget(pill)
+        top.addSpacing(6)
         self.restart_button = QPushButton("REDÉMARRER MOTEUR")
         self.restart_button.setToolTip("Relance le moteur audio de Voicemeeter (en cas de craquements)")
         self.restart_button.clicked.connect(lambda _checked=False: self.restart_engine())
-        self.settings_button = QPushButton("⚙ RÉGLAGES")
-        self.settings_button.clicked.connect(lambda _checked=False: self.open_settings())
         self.mute_all_button = QPushButton("MUTE TOUT")
         self.mute_all_button.setProperty("kind", "red")
         self.mute_all_button.setToolTip("Coupe (ou rétablit) toutes les entrées")
         self.mute_all_button.clicked.connect(lambda _checked=False: self.mute_all())
-        for button in (self.restart_button, self.settings_button, self.mute_all_button):
+        for button in (self.restart_button, self.mute_all_button):
             top.addWidget(button)
         column.addLayout(top)
 
-        tabs = QHBoxLayout()
-        tabs.setSpacing(4)
+        tabs_row = QHBoxLayout()
+        segmented = pages.make_frame("seg")
+        tabs = QHBoxLayout(segmented)
+        tabs.setContentsMargins(4, 4, 4, 4)
+        tabs.setSpacing(2)
         self._tab_group = QButtonGroup(self)
         self._tab_group.setExclusive(True)
         self._tab_buttons: dict[str, QPushButton] = {}
@@ -155,45 +171,50 @@ class PulseView(QWidget):
             self._tab_group.addButton(button)
             self._tab_buttons[tab] = button
             tabs.addWidget(button)
-        tabs.addStretch(1)
-        column.addLayout(tabs)
+        tabs_row.addWidget(segmented)
+        tabs_row.addStretch(1)
+        column.addLayout(tabs_row)
         return header
 
-    def _build_bar(self) -> QWidget:
-        bar = self._skin(QWidget())
-        row = QHBoxLayout(bar)
-        row.setContentsMargins(12, 4, 12, 6)
+    def _build_footer(self) -> QWidget:
+        """Bas de fenêtre : barre d'état (chiffres à gauche, presets à droite) puis journal des actions."""
+        dock = self._skin(pages.make_frame("dock"))
+        column = QVBoxLayout(dock)
+        column.setContentsMargins(pages.PAGE_MARGIN, 10, pages.PAGE_MARGIN, 12)
+        column.setSpacing(8)
+
+        row = QHBoxLayout()
         row.setSpacing(6)
-        self.stats_label = QLabel("")
+        self.stats_label = pages.make_label("", kind="stats")
         self.stats_label.setTextFormat(Qt.TextFormat.RichText)
         row.addWidget(self.stats_label)
         row.addStretch(1)
         self.preset_name = QLineEdit()
         self.preset_name.setPlaceholderText("nom du preset")
         self.preset_name.setMaxLength(pm.PRESET_NAME_MAX)
-        self.preset_name.setFixedWidth(150)
+        self.preset_name.setFixedWidth(160)
         self.preset_name.returnPressed.connect(self.save_preset)
         save = QPushButton("SAUVER")
         save.clicked.connect(lambda _checked=False: self.save_preset())
         self.preset_combo = QComboBox()
+        self.preset_combo.setMinimumWidth(150)
         load = QPushButton("CHARGER")
         load.clicked.connect(lambda _checked=False: self.load_preset())
         delete = QPushButton("✕")
+        delete.setFixedWidth(36)
         delete.setToolTip("Supprimer le preset choisi")
         delete.clicked.connect(lambda _checked=False: self.delete_preset())
         self.preset_widgets = (self.preset_name, save, self.preset_combo, load, delete)
         for widget in self.preset_widgets:
             row.addWidget(widget)
-        return bar
+        column.addLayout(row)
 
-    def _build_footer(self) -> QWidget:
         self.footer = QPlainTextEdit()
         self.footer.setReadOnly(True)
         self.footer.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.footer.setFixedHeight(FOOTER_HEIGHT)
-        self._skin(self.footer)
-        self.footer.setStyleSheet(style.STYLESHEET + f"QPlainTextEdit {{ border-top: 1px solid {style.LINE}; }}")
-        return self.footer
+        column.addWidget(self.footer)
+        return dock
 
     # ---------------------------------------------------------------- données
     def _section(self) -> dict:
@@ -228,7 +249,7 @@ class PulseView(QWidget):
             self._tab_buttons[tab].setVisible(routing)
         for widget in self.preset_widgets:          # en mode autonome apply_state ne fait rien : pas de presets
             widget.setVisible(not self._w._standalone)
-        self.restart_button.setVisible(callable(getattr(self._vm, "restart_engine", None)))
+        self.restart_button.setVisible(self.can_restart())
         if pm.usable_tab(self._tab, routing) != self._tab:
             self.show_tab(pm.DEFAULT_TAB, remember=False)
         if self._w._params is not None:
@@ -268,6 +289,7 @@ class PulseView(QWidget):
         self._project = (text, tip)
         for panel in (self.dash.effects, self.effects.panel):
             panel.set_project(text, tip)
+        self.settings.set_project(text, tip)
 
     def on_renamed(self, index: int, name: str) -> None:
         if 0 <= index < len(self.ctx.names):
@@ -278,8 +300,9 @@ class PulseView(QWidget):
 
     def set_status(self, ok: bool, text: str, detail: str = "") -> None:
         self.led.set_on(ok)
-        self.status_label.setText(text)
+        self.status_label.setText(pw.elide(text, STATUS_TEXT_WIDTH))
         self.status_label.setToolTip(detail or text)
+        self.settings.set_engine_status(ok, text, detail)
 
     def refresh_solos(self) -> None:
         if self._params is not None:
@@ -287,8 +310,9 @@ class PulseView(QWidget):
 
     def _update_bar(self) -> None:
         ctx = self.ctx
-        self.stats_label.setText(pm.stats_html(pm.stats(self._params, len(ctx.names), len(ctx.outputs)),
-                                               routing=ctx.routing))
+        html = pm.stats_html(pm.stats(self._params, len(ctx.names), len(ctx.outputs)), routing=ctx.routing)
+        self.stats_label.setText(html.replace("<b>", f'<span style="color:{style.TEXT}; font-weight:600">')
+                                     .replace("</b>", "</span>"))
         params = self._params
         all_muted = bool(params and params.strips and all(strip.mute for strip in params.strips))
         self.mute_all_button.setText("RÉTABLIR" if all_muted else "MUTE TOUT")
@@ -391,8 +415,62 @@ class PulseView(QWidget):
         else:
             self.log("Redémarrage du moteur indisponible dans ce mode")
 
-    def open_settings(self) -> None:
-        self._w.open_settings()
+    def open_settings(self, section: str | None = None) -> None:
+        """Ouvre l'onglet PARAMÈTRES (sur une catégorie si on la donne)."""
+        self.show_tab(pm.TAB_SETTINGS)
+        if section:
+            self.settings.show_section(section)
+
+    def open_advanced(self, tab: str | None = None) -> None:
+        """Ouvre la fenêtre des réglages détaillés (sur l'un de ses onglets si on le donne)."""
+        self._w.open_settings(tab)
+
+    def get_option(self, section: str, key: str, default=None):
+        value = self._cfg.get(section)
+        return value.get(key, default) if isinstance(value, dict) else default
+
+    def set_option(self, section: str, key: str, value) -> None:
+        """Un réglage simple de la config, enregistré tout de suite."""
+        target = self._cfg.get(section)
+        if not isinstance(target, dict):
+            target = self._cfg[section] = {}
+        target[key] = value
+        self._w._save_config()
+        self.log(f"Réglage : {section}.{key} = {value}")
+
+    def reset_window(self) -> None:
+        self._w.reset_window_size()
+
+    def updates_available(self) -> bool:
+        updater = getattr(self._w, "_updater", None)
+        return bool(updater is not None and updater.enabled)
+
+    def check_updates(self) -> None:
+        updater = getattr(self._w, "_updater", None)
+        if updater is not None and updater.check(manual=True):
+            self.log("Recherche d'une mise à jour…")
+        else:
+            self.log("Recherche de mise à jour impossible pour le moment")
+
+    def can_restart(self) -> bool:
+        return callable(getattr(self._vm, "restart_engine", None))
+
+    def rename_to(self, index: int, name: str) -> None:
+        if self._valid(index):
+            self._w.rename_strip(index, name)
+
+    def open_studio(self) -> None:
+        self._w.open_studio()
+        self.log("Studio ouvert")
+
+    def music_state(self):
+        """État du « Mode musical » (visible, activable, coché), ou None si la session n'est pas là."""
+        session = getattr(self._w, "_session", None)
+        return session.button() if session is not None else None
+
+    def set_music(self, on: bool) -> None:
+        self._w._on_music_toggled(bool(on))
+        self.log(f"Mode musical = {'oui' if on else 'non'}")
 
     def project_clicked(self) -> None:
         self._w._on_project_button()
@@ -554,13 +632,10 @@ class PulseView(QWidget):
             self._w.rename_strip(index, text)
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802
-        if self._tab == pm.TAB_CONSOLE:          # la console d'origine a ses propres menus
-            event.ignore()
-            return
         can_restart = callable(getattr(self._vm, "restart_engine", None))
-        items = [pm.header("PULSE"),
+        items = [pm.header("VOICECONNECTOR"),
                  pm.item("Actualiser", "refresh"),
-                 pm.item("Réglages…", "settings"),
+                 pm.item("Paramètres", "settings"),
                  pm.item("Redémarrer le moteur audio", "restart", enabled=can_restart),
                  pm.item("MUTE TOUT", "mute_all"),
                  pm.SEP,

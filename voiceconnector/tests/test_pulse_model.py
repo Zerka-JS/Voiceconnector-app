@@ -1,4 +1,4 @@
-"""Modèle de l'interface Pulse : gains, câbles, Patchbay, journal, presets, menus, effets (sans Qt)."""
+"""Modèle de l'écran principal : gains, câbles, Patchbay, journal, presets, menus, effets (sans Qt)."""
 
 import json
 import math
@@ -27,7 +27,8 @@ def test_tabs_are_unique_and_routing_tabs_need_routing():
     assert pm.usable_tab("patch", routing=False) == pm.DEFAULT_TAB
     assert pm.usable_tab("matrix", routing=False) == pm.DEFAULT_TAB
     assert pm.usable_tab("mix", routing=False) == "mix"
-    assert pm.usable_tab("console", routing=False) == "console"
+    assert pm.usable_tab("settings", routing=False) == "settings"
+    assert pm.usable_tab("console", routing=True) == pm.DEFAULT_TAB      # l'ancien onglet Console n'existe plus
     assert pm.usable_tab("inconnu", routing=True) == pm.DEFAULT_TAB
     assert pm.usable_tab(None, routing=True) == pm.DEFAULT_TAB
     assert pm.tab_label("dash") == "TABLEAU DE BORD" and pm.tab_label("zzz") == "zzz"

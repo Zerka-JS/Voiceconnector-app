@@ -45,7 +45,7 @@ class DemoVoicemeeter(QObject):
     params_changed = Signal(object)
     levels_changed = Signal(object)
     connection_changed = Signal(bool)
-    restarts = 0            # nombre de « Redémarrer moteur » demandés (interface Pulse)
+    restarts = 0            # nombre de « Redémarrer moteur » demandés (écran principal)
 
     def __init__(self, cfg: dict, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -173,7 +173,7 @@ class DemoVoicemeeter(QObject):
         self.restarts += 1
 
     def apply_state(self, state: dict) -> None:
-        """Applique gains, muets et routes d'un état enregistré (presets de l'interface Pulse)."""
+        """Applique gains, muets et routes d'un état enregistré (presets de l'écran principal)."""
         for index, saved in enumerate(list(state.get("strips") or [])[:len(self._strips)]):
             if not isinstance(saved, dict):
                 continue

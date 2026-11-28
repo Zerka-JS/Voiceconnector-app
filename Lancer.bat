@@ -1,6 +1,6 @@
 @echo off
 setlocal
-rem VoiceConnector (interface Pulse) : installation au premier lancement, puis demarrage.
+rem VoiceConnector : installation au premier lancement, puis demarrage.
 rem   Lancer.bat           : vrais moteurs (Voicemeeter / REAPER)
 rem   Lancer.bat --demo    : moteurs simules, rien a installer cote audio
 rem   Lancer.bat --ui console : la console d'origine

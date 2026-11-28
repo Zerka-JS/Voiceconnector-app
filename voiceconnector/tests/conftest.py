@@ -91,7 +91,7 @@ def qt_teardown():
 @pytest.fixture
 def cfg(appdata):
     """Config par défaut, sur la vue « console » : les tests de la console d'origine restent tels quels.
-    L'interface Pulse (vue par défaut de l'application) a ses propres tests : voir `pulse_cfg`."""
+    L'écran principal (vue par défaut de l'application) a ses propres tests : voir `pulse_cfg`."""
     from core import config
 
     cfg = config.load_config()

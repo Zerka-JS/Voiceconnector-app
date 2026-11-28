@@ -1,9 +1,9 @@
 """
-Pages de l'interface Pulse : Tableau de bord, Patchbay, Mixeur, Matrice, Effets.
+Pages de l'écran principal : Tableau de bord, Patchbay, Mixeur, Matrice, Effets.
 
 Chaque page reçoit le contexte de la console (noms, sorties, capacités du moteur) quand les tranches
 sont (re)créées, puis les paramètres et les niveaux des moteurs. Les actions de l'utilisateur
-repartent vers `ctl` (la vue Pulse), qui les envoie au moteur et les écrit dans le journal.
+repartent vers `ctl` (la vue principale), qui les envoie au moteur et les écrit dans le journal.
 """
 
 from __future__ import annotations
@@ -13,16 +13,18 @@ from dataclasses import dataclass, field
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
-                               QPushButton, QScrollArea, QVBoxLayout, QWidget)
+                               QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from core import pulse_model as pm
 from core.mixer_model import MixerLevels, MixerParams, StripParams
-from ui import pulse_style as style
 from ui import pulse_widgets as pw
 
-CHANNEL_WIDTH = 92
+CHANNEL_WIDTH = 104
 FADER_HEIGHT = 170
-CHANNEL_NAME_WIDTH = CHANNEL_WIDTH - 14
+CHANNEL_NAME_WIDTH = CHANNEL_WIDTH - 24
+PAGE_MARGIN = 16               # marge autour de chaque page
+GAP = 12                       # espace entre deux cartes
+CARD_PAD = 14                  # marge intérieure d'une carte
 
 
 @dataclass
@@ -55,6 +57,24 @@ def make_frame(kind: str) -> QFrame:
     frame = QFrame()
     frame.setProperty("kind", kind)
     return frame
+
+
+def make_card(title: str = "", kind: str = "col") -> tuple[QFrame, QVBoxLayout]:
+    """Une carte arrondie (titre facultatif) et sa disposition verticale, avec des marges régulières."""
+    frame = make_frame(kind)
+    box = QVBoxLayout(frame)
+    box.setContentsMargins(CARD_PAD, CARD_PAD - 2, CARD_PAD, CARD_PAD)
+    box.setSpacing(10)
+    if title:
+        box.addWidget(make_label(title, kind="caption"))
+    return frame, box
+
+
+def page_layout(page: QWidget) -> QVBoxLayout:
+    layout = QVBoxLayout(page)
+    layout.setContentsMargins(PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN)
+    layout.setSpacing(GAP)
+    return layout
 
 
 def make_scroll(horizontal: bool = False) -> QScrollArea:
@@ -93,9 +113,9 @@ class StripControls:
         self.slider.setSingleStep(pm.GAIN_SLIDER_STEP)
         self.slider.setPageStep(pm.GAIN_SLIDER_STEP * 4)
         self.slider.setToolTip("Gain (double-clic : 0 dB)")
-        self.db_label = make_label("0.0 dB", center=True)
-        self.mute = pw.toggle_button("M", tip="Muet")
-        self.solo = pw.toggle_button("S", tip="Solo")
+        self.db_label = make_label("0.0 dB", kind="num", center=True)
+        self.mute = pw.toggle_button("M", tip="Muet", role="mute")
+        self.solo = pw.toggle_button("S", tip="Solo", role="solo")
         self.routes: list[QPushButton] = []
         if routing:
             for output in outputs:
@@ -157,11 +177,11 @@ class ChannelWidget(QFrame):
         self.setProperty("kind", "chan")
         self.setFixedWidth(CHANNEL_WIDTH)
         box = QVBoxLayout(self)
-        box.setContentsMargins(6, 6, 6, 6)
-        box.setSpacing(4)
+        box.setContentsMargins(8, 10, 8, 10)
+        box.setSpacing(6)
 
         self.name_label = make_label("", kind="chname", center=True)
-        self.name_label.setFixedHeight(16)
+        self.name_label.setFixedHeight(18)
         box.addWidget(self.name_label)
 
         if master:
@@ -169,7 +189,7 @@ class ChannelWidget(QFrame):
         else:
             self.controls = StripControls(ctl, index, outputs, True, routing=ctx.routing)
         faders = QHBoxLayout()
-        faders.setSpacing(8)
+        faders.setSpacing(10)
         faders.addStretch(1)
         faders.addWidget(self.controls.meter)
         faders.addWidget(self.controls.slider)
@@ -186,7 +206,7 @@ class ChannelWidget(QFrame):
                 button.hide()
         else:
             buttons = QHBoxLayout()
-            buttons.setSpacing(3)
+            buttons.setSpacing(4)
             buttons.addStretch(1)
             buttons.addWidget(self.controls.mute)
             buttons.addWidget(self.controls.solo)
@@ -197,7 +217,7 @@ class ChannelWidget(QFrame):
             self.dyn_group = QWidget()
             dyn = QVBoxLayout(self.dyn_group)
             dyn.setContentsMargins(0, 0, 0, 0)
-            dyn.setSpacing(2)
+            dyn.setSpacing(4)
             comp_group, self.comp_slider = self._slider_group(
                 "COMP", pm.KNOB_SLIDER_RANGE, lambda v: ctl.set_comp(index, pm.slider_to_knob(v)), "Compresseur")
             gate_group, self.gate_slider = self._slider_group(
@@ -209,7 +229,7 @@ class ChannelWidget(QFrame):
                 box.addWidget(group)
             if self.controls.routes:
                 routes = QGridLayout()
-                routes.setSpacing(3)
+                routes.setSpacing(4)
                 for position, button in enumerate(self.controls.routes):
                     routes.addWidget(button, position // 2, position % 2)
                 box.addLayout(routes)
@@ -221,7 +241,7 @@ class ChannelWidget(QFrame):
         layout = QVBoxLayout(group)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(make_label(title, dim=True, center=True))
+        layout.addWidget(make_label(title, kind="caption", center=True))
         slider = pw.ResetSlider(Qt.Orientation.Horizontal, 0)
         slider.setRange(*value_range)
         slider.setToolTip(f"{tip} (double-clic : neutre)")
@@ -285,8 +305,7 @@ class MixerPage(Page):
         self._ctx = PulseContext()
         self.channels: list[ChannelWidget] = []
         self.master: ChannelWidget | None = None
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
+        layout = page_layout(self)
         self.scroll = make_scroll(horizontal=True)
         layout.addWidget(self.scroll)
 
@@ -294,16 +313,15 @@ class MixerPage(Page):
         self._ctx = ctx
         row = QWidget()
         box = QHBoxLayout(row)
-        box.setContentsMargins(0, 0, 0, 0)
-        box.setSpacing(6)
+        box.setContentsMargins(0, 0, 0, 6)       # 6 px sous les cartes : la barre de défilement ne les mord pas
+        box.setSpacing(GAP)
         self.channels = []
         for index, name in enumerate(ctx.names):
             channel = ChannelWidget(self._ctl, index, name, ctx.outputs, ctx=ctx)
             self.channels.append(channel)
             box.addWidget(channel)
-        separator = QFrame()
-        separator.setFixedWidth(2)
-        separator.setStyleSheet(f"background: {style.LINE};")
+        separator = make_frame("rule")
+        separator.setFixedWidth(1)
         box.addWidget(separator)
         self.master = ChannelWidget(self._ctl, len(ctx.names), ctx.master_title.capitalize(), (), ctx=ctx,
                                     master=True)
@@ -341,20 +359,22 @@ class MatrixPage(Page):
         self._ctl = ctl
         self.dots: list[list[QPushButton]] = []
         self._name_labels: list[QLabel] = []
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
+        layout = page_layout(self)
+        card, box = make_card("MATRICE · QUELLE ENTRÉE VA VERS QUELLE SORTIE")
         self.scroll = make_scroll(horizontal=True)
-        layout.addWidget(self.scroll)
+        box.addWidget(self.scroll, 1)
+        layout.addWidget(card, 1)
 
     def rebuild(self, ctx: PulseContext) -> None:
         container = QWidget()
         grid = QGridLayout(container)
         grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(6)
+        grid.setHorizontalSpacing(22)
+        grid.setVerticalSpacing(8)
+        grid.setColumnMinimumWidth(0, 130)
         self.dots, self._name_labels = [], []
         for j, output in enumerate(ctx.outputs):
-            title = make_label(output.bus or output.label, kind="title", center=True)
+            title = make_label(output.bus or output.label, kind="caption", center=True)
             title.setToolTip(output.title)
             grid.addWidget(title, 0, j + 1)
         for i, name in enumerate(ctx.names):
@@ -398,18 +418,24 @@ class MatrixPage(Page):
 class PatchbayPage(Page):
     def __init__(self, ctl) -> None:
         super().__init__()
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
+        layout = page_layout(self)
+        card, box = make_card("PATCHBAY · TIRE UN CÂBLE D'UNE ENTRÉE VERS UNE SORTIE")
         self.scroll = make_scroll(horizontal=True)
         self.patch = pw.PatchbayWidget(ctl)
-        self.scroll.setWidgetResizable(False)
-        self.scroll.setWidget(self.patch)
-        layout.addWidget(self.scroll, 1)
+        holder = QWidget()                      # le patchbay a une taille fixe : on le centre dans la carte
+        row = QHBoxLayout(holder)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addStretch(1)
+        row.addWidget(self.patch, 0, Qt.AlignmentFlag.AlignTop)
+        row.addStretch(1)
+        self.scroll.setWidget(holder)
+        box.addWidget(self.scroll, 1)
+        layout.addWidget(card, 1)
         hint = make_label("Glisse d'un point d'entrée (gauche) vers une sortie (droite) pour créer un câble. "
                           "Clique sur un câble pour le couper. Trait plein : bus A. Tirets : bus B. "
                           "Pointillés : entrée virtuelle → bus B (risque de boucle).", dim=True)
         hint.setWordWrap(True)
-        layout.addWidget(hint)
+        box.addWidget(hint)
 
     def rebuild(self, ctx: PulseContext) -> None:
         self.patch.configure(ctx.names, ctx.virtual, ctx.outputs)
@@ -440,12 +466,13 @@ class EffectsPanel(QWidget):
         self._project_text, self._project_tip = "…", ""
         box = QVBoxLayout(self)
         box.setContentsMargins(0, 0, 0, 0)
-        box.setSpacing(6)
+        box.setSpacing(8)
         top = QHBoxLayout()
         top.setSpacing(6)
         self.project_button = QPushButton(self._project_text)
         self.project_button.clicked.connect(lambda _checked=False: ctl.project_clicked())
         refresh = QPushButton("↻")
+        refresh.setFixedWidth(36)
         refresh.setToolTip("Relire les effets")
         refresh.clicked.connect(lambda _checked=False: self.refresh(force=True))
         self.filter = QLineEdit()
@@ -481,7 +508,7 @@ class EffectsPanel(QWidget):
         container = QWidget()
         grid = QGridLayout(container)
         grid.setContentsMargins(0, 0, 0, 0)
-        grid.setSpacing(10)
+        grid.setSpacing(GAP)
         if not ctx.fx:
             self.summary.setText("")
             grid.addWidget(make_label("Pas d'effets dans ce mode (les volumes de Windows seulement).", dim=True),
@@ -519,8 +546,8 @@ class EffectsPanel(QWidget):
             return None
         box = make_frame("box")
         layout = QVBoxLayout(box)
-        layout.setContentsMargins(8, 6, 8, 6)
-        layout.setSpacing(2)
+        layout.setContentsMargins(12, 10, 12, 12)
+        layout.setSpacing(5)
         suffix = f"  ({len(rows)})" if rows else ""
         if track is not None and not getattr(track, "fx_enabled", True):
             suffix += "  [CHAÎNE EN BYPASS]"
@@ -544,6 +571,7 @@ class EffectsPanel(QWidget):
                 lambda pos, i=index, k=row.index, b=button: self._ctl.fx_menu(i, k, b.mapToGlobal(pos)))
             layout.addWidget(button)
         add = QPushButton(getattr(host, "add_label", "+ Ajouter un effet"))
+        add.setProperty("kind", "add")
         add.setEnabled(self._reaper_ok)
         add.clicked.connect(lambda _checked=False, i=index: self._ctl.fx_add(i))
         layout.addWidget(add)
@@ -553,9 +581,8 @@ class EffectsPanel(QWidget):
 class EffectsPage(Page):
     def __init__(self, ctl) -> None:
         super().__init__()
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.addWidget(make_label("EFFETS · TRAITEMENT PAR ENTRÉE", kind="title"))
+        layout = page_layout(self)
+        layout.addWidget(make_label("EFFETS · TRAITEMENT PAR ENTRÉE", kind="caption"))
         self.panel = EffectsPanel(ctl, columns=3)
         layout.addWidget(self.panel, 1)
 
@@ -563,33 +590,39 @@ class EffectsPage(Page):
 # --------------------------------------------------------------------------- #
 # Tableau de bord
 # --------------------------------------------------------------------------- #
-class DashRow(QWidget):
-    """Une entrée sur une ligne : nom, VU-mètre, curseur, Muet, Solo, envois."""
+class DashRow(QFrame):
+    """Une entrée sur une mini-carte : nom, dB, Muet, Solo et envois sur la première ligne ;
+    VU-mètre et curseur de gain pleine largeur dessous. Deux lignes plutôt qu'une seule : la carte
+    reste lisible dans une colonne étroite au lieu de déborder."""
 
     def __init__(self, ctl, index: int, name: str, outputs: tuple[pm.Output, ...], routing: bool) -> None:
         super().__init__()
+        self.setProperty("kind", "row")
         self._ctl, self._index = ctl, index
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 3, 0, 3)
-        row.setSpacing(6)
+        box = QVBoxLayout(self)
+        box.setContentsMargins(12, 9, 12, 10)
+        box.setSpacing(6)
+        top = QHBoxLayout()
+        top.setSpacing(5)
         self.name_label = make_label("", kind="title")
-        self.name_label.setFixedWidth(96)
+        self.name_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.controls = StripControls(ctl, index, outputs, False, routing=routing)
-        self.controls.meter.setFixedWidth(56)
-        self.controls.slider.setMinimumWidth(70)
-        self.controls.db_label.setFixedWidth(64)
-        row.addWidget(self.name_label)
-        row.addWidget(self.controls.meter)
-        row.addWidget(self.controls.slider, 1)
-        row.addWidget(self.controls.db_label)
-        row.addWidget(self.controls.mute)
-        row.addWidget(self.controls.solo)
+        self.controls.db_label.setFixedWidth(58)
+        self.controls.db_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        top.addWidget(self.name_label, 1)
+        top.addWidget(self.controls.db_label)
+        top.addSpacing(4)
+        top.addWidget(self.controls.mute)
+        top.addWidget(self.controls.solo)
         for button in self.controls.routes:
-            row.addWidget(button)
+            top.addWidget(button)
+        box.addLayout(top)
+        box.addWidget(self.controls.meter)
+        box.addWidget(self.controls.slider)
         self.set_name(name)
 
     def set_name(self, name: str) -> None:
-        self.name_label.setText(pw.elide(name, 90, 12, True))
+        self.name_label.setText(pw.elide(name, 150, 12, True))
         self.name_label.setToolTip(name)
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802
@@ -598,7 +631,7 @@ class DashRow(QWidget):
 
 
 class DashboardPage(Page):
-    """Trois colonnes : le journal des actions, la console audio, les effets par entrée."""
+    """Trois cartes : le journal des actions, la console audio, les effets par entrée."""
 
     def __init__(self, ctl) -> None:
         super().__init__()
@@ -606,38 +639,38 @@ class DashboardPage(Page):
         self.rows: list[DashRow] = []
         self.master: DashRow | None = None
         root = QHBoxLayout(self)
-        root.setContentsMargins(12, 12, 12, 12)
-        root.setSpacing(12)
+        root.setContentsMargins(PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN)
+        root.setSpacing(GAP)
 
-        left = make_frame("col")
-        left.setMinimumWidth(190)
-        left_box = QVBoxLayout(left)
-        left_box.addWidget(make_label("CONSOLE · ACTIONS", kind="title"))
+        left, left_box = make_card()
+        left.setMinimumWidth(180)
+        head = QHBoxLayout()
+        head.addWidget(make_label("CONSOLE · ACTIONS", kind="caption"))
+        head.addStretch(1)
         clear = QPushButton("VIDER")
+        clear.setProperty("kind", "tiny")
         clear.clicked.connect(lambda _checked=False: ctl.clear_log())
-        left_box.addWidget(clear, 0, Qt.AlignmentFlag.AlignLeft)
+        head.addWidget(clear)
+        left_box.addLayout(head)
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
         self.log_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         left_box.addWidget(self.log_view, 1)
 
-        middle = make_frame("col")
-        middle.setMinimumWidth(330)
-        middle_box = QVBoxLayout(middle)
-        self.engine_title = make_label("VOICEMEETER", kind="title")
+        middle, middle_box = make_card()
+        middle.setMinimumWidth(380)
+        self.engine_title = make_label("VOICEMEETER", kind="caption")
         middle_box.addWidget(self.engine_title)
         self.scroll = make_scroll()
         middle_box.addWidget(self.scroll, 1)
 
-        right = make_frame("col")
-        right.setMinimumWidth(230)
-        right_box = QVBoxLayout(right)
-        right_box.addWidget(make_label("EFFETS · PAR ENTRÉE", kind="title"))
+        right, right_box = make_card("EFFETS · PAR ENTRÉE")
+        right.setMinimumWidth(240)
         self.effects = EffectsPanel(ctl, columns=1)
         right_box.addWidget(self.effects, 1)
 
         root.addWidget(left, 2)
-        root.addWidget(middle, 4)
+        root.addWidget(middle, 5)
         root.addWidget(right, 3)
 
     def show_log(self, text: str) -> None:
@@ -648,15 +681,17 @@ class DashboardPage(Page):
         container = QWidget()
         box = QVBoxLayout(container)
         box.setContentsMargins(0, 0, 4, 0)
-        box.setSpacing(0)
+        box.setSpacing(8)
         self.rows = []
         for index, name in enumerate(ctx.names):
             row = DashRow(self._ctl, index, name, ctx.outputs, ctx.routing)
             self.rows.append(row)
             box.addWidget(row)
-        spacer = QWidget()
-        spacer.setFixedHeight(10)
-        box.addWidget(spacer)
+        rule = make_frame("rule")
+        rule.setFixedHeight(1)
+        box.addSpacing(2)
+        box.addWidget(rule)
+        box.addSpacing(2)
         self.master = DashRow(_MasterCtl(self._ctl), len(ctx.names), ctx.master_title.capitalize(), (), False)
         self.master.controls.mute.hide()
         self.master.controls.solo.hide()
