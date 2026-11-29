@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QMenu, QPushButton, QSlider, QWidget
+from PySide6.QtWidgets import QMenu, QPushButton, QSizePolicy, QSlider, QWidget
 
 from core import pulse_model as pm
 from ui import pulse_style as style
@@ -167,7 +167,7 @@ def run_menu(parent: QWidget, items: list[pm.MenuItem], global_pos) -> str | Non
     if not items:
         return None
     menu = QMenu(parent)
-    menu.setStyleSheet(style.STYLESHEET)
+    menu.setStyleSheet(style.stylesheet())
     for entry in items:
         if entry.kind == pm.SEPARATOR:
             menu.addSeparator()
@@ -187,9 +187,13 @@ def run_menu(parent: QWidget, items: list[pm.MenuItem], global_pos) -> str | Non
 # Patchbay
 # --------------------------------------------------------------------------- #
 class PatchbayWidget(QWidget):
-    """Entrées à gauche, sorties à droite. On tire d'un point d'entrée vers une sortie pour créer un
-    câble ; un clic sur un câble le coupe. Trait plein : bus A ; tirets : bus B ; pointillés :
-    entrée virtuelle vers un bus B (risque de boucle). Un câble d'une entrée muette est atténué."""
+    """Les câbles : un point par entrée à gauche (à la hauteur de sa ligne de mixage, posée juste à côté),
+    un point par sortie à droite avec son nom. On tire d'un point d'entrée vers une sortie pour créer un
+    câble ; un clic sur un câble le coupe. Trait plein : bus A ; tirets : bus B ; pointillés : entrée
+    virtuelle vers un bus B (risque de boucle). Un câble d'une entrée muette est atténué.
+
+    La largeur suit la place disponible (les câbles s'allongent avec la fenêtre) ; la hauteur est celle des
+    lignes de mixage (`pm.PatchGeometry`)."""
 
     def __init__(self, ctl, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -205,19 +209,32 @@ class PatchbayWidget(QWidget):
         self._press_cable: tuple[int, int] | None = None
         self._hover_port: tuple[str, int] | None = None
         self._hover_cable: tuple[int, int] | None = None
+        self._tip = ""
         self.setMouseTracking(True)
-        self.setFixedSize(pm.PATCH_WIDTH, self.geo.height)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setMinimumWidth(pm.PATCH_MIN_WIDTH)
+        self._fit()
 
     # ----------------------------------------------------------------- état
+    def _fit(self) -> None:
+        """Recalcule la géométrie d'après le nombre d'entrées et de sorties et la largeur actuelle."""
+        self.geo = pm.PatchGeometry(len(self._names), len(self._outputs),
+                                    width=float(max(self.width(), pm.PATCH_MIN_WIDTH)))
+        self.setFixedHeight(self.geo.height)
+        self.update()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        self._fit()
+        super().resizeEvent(event)
+
     def configure(self, names: list[str], virtual: list[bool], outputs: tuple[pm.Output, ...]) -> None:
         self._names = list(names)
         self._virtual = list(virtual)
         self._outputs = tuple(outputs)
-        self.geo = pm.PatchGeometry(len(self._names), len(self._outputs))
-        self.setFixedSize(pm.PATCH_WIDTH, self.geo.height)
         self._routes = set()
         self._drag = self._cursor = self._press_cable = self._hover_port = self._hover_cable = None
-        self.update()
+        self._set_tip("")
+        self._fit()
 
     def set_names(self, names: list[str]) -> None:
         if list(names) != self._names:
@@ -232,6 +249,27 @@ class PatchbayWidget(QWidget):
 
     def routes(self) -> set[tuple[int, int]]:
         return set(self._routes)
+
+    def _name(self, strip: int) -> str:
+        return self._names[strip] if 0 <= strip < len(self._names) else f"#{strip + 1}"
+
+    def _set_tip(self, text: str) -> None:
+        if text != self._tip:
+            self._tip = text
+            self.setToolTip(text)
+
+    def _hover_tip(self) -> str:
+        """L'infobulle de ce qui est sous la souris : le nom d'une entrée ou d'une sortie, ou un câble."""
+        if self._hover_port is not None:
+            side, index = self._hover_port
+            if side == "in":
+                return f"{self._name(index)}\nTire vers une sortie pour créer un câble"
+            return self._outputs[index].title if 0 <= index < len(self._outputs) else ""
+        if self._hover_cable is not None:
+            strip, output = self._hover_cable
+            if 0 <= output < len(self._outputs):
+                return f"{self._name(strip)} → {self._outputs[output].title}\nClic : couper ce câble"
+        return ""
 
     # --------------------------------------------------------------- souris
     @staticmethod
@@ -256,12 +294,18 @@ class PatchbayWidget(QWidget):
         x, y = self._xy(event)
         if self._drag is not None:
             self._cursor = (x, y)
+            target = self.geo.hit_out(x, y)           # la sortie visée s'allume pendant qu'on tire
+            self._hover_port = ("out", target) if target is not None else None
+            self._hover_cable = None
         else:
             port_in, port_out = self.geo.hit_in(x, y), self.geo.hit_out(x, y)
             self._hover_port = (("in", port_in) if port_in is not None
                                 else ("out", port_out) if port_out is not None else None)
             self._hover_cable = (None if self._hover_port is not None
                                  else self.geo.hit_cable(x, y, self._routes))
+        clickable = self._hover_port is not None or self._hover_cable is not None
+        self.setCursor(Qt.CursorShape.PointingHandCursor if clickable else Qt.CursorShape.ArrowCursor)
+        self._set_tip("" if self._drag is not None else self._hover_tip())
         self.update()
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
@@ -283,6 +327,8 @@ class PatchbayWidget(QWidget):
 
     def leaveEvent(self, event) -> None:  # noqa: N802
         self._hover_port = self._hover_cable = None
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        self._set_tip("")
         self.update()
         super().leaveEvent(event)
 
@@ -309,7 +355,7 @@ class PatchbayWidget(QWidget):
         font = style.ui_font(size, bold, italic)
         painter.setFont(font)
         metrics = QFontMetrics(font)
-        text = metrics.elidedText(text, Qt.TextElideMode.ElideRight, width)
+        text = metrics.elidedText(text, Qt.TextElideMode.ElideRight, max(8, int(width)))
         left = x - metrics.horizontalAdvance(text) if right else x
         baseline = y + (metrics.ascent() - metrics.descent()) / 2.0
         painter.setPen(QColor(color))
@@ -334,20 +380,29 @@ class PatchbayWidget(QWidget):
             pen.setDashPattern([3.0, 1.7])
         return pen
 
+    @staticmethod
+    def _output_caption(output: pm.Output, cables: int) -> tuple[str, str]:
+        """Les deux lignes écrites à droite d'une sortie : son nom, puis son bus et le nombre de câbles."""
+        count = "aucun câble" if not cables else f"{cables} câble{'s' if cables > 1 else ''}"
+        bus = output.bus if output.bus and output.bus != output.label else ""
+        return output.label, " · ".join(part for part in (bus, count) if part)
+
     def paintEvent(self, _event) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         geo = self.geo
         radius = float(pm.PATCH_PORT_R)
+        count = len(self._names)
 
-        left_x, right_x = geo.in_port(0)[0], geo.out_port(0)[0]
-        self._draw_text(painter, left_x - 16, 8.0, "ENTRÉES", right=True, bold=True, color=style.DIM, size=10)
-        self._draw_text(painter, right_x + 16, 8.0, "SORTIES", right=False, bold=True, color=style.DIM, size=10)
+        self._draw_text(painter, geo.right_x + 16, (geo.head - geo.row_gap) / 2.0, "SORTIES", right=False,
+                        bold=True, color=style.DIM, size=10)       # à la hauteur du titre « ENTRÉES »
 
         painter.setBrush(Qt.BrushStyle.NoBrush)
+        per_output: dict[int, int] = {}
         for strip, output in sorted(self._routes):
-            if strip >= len(self._names) or output >= len(self._outputs):
+            if strip >= count or output >= len(self._outputs):
                 continue
+            per_output[output] = per_output.get(output, 0) + 1
             start, c1, c2, end = geo.cable(strip, output)
             path = QPainterPath(QPointF(*start))
             path.cubicTo(QPointF(*c1), QPointF(*c2), QPointF(*end))
@@ -355,11 +410,8 @@ class PatchbayWidget(QWidget):
                                            self._hover_cable == (strip, output)))
             painter.drawPath(path)
 
-        for strip, name in enumerate(self._names):
+        for strip in range(count):
             x, y = geo.in_port(strip)
-            virtual = self._virtual[strip] if strip < len(self._virtual) else False
-            self._draw_text(painter, x - 16, y, name, right=True, bold=not virtual, italic=virtual,
-                            width=int(x - 22), color=style.DIM if virtual else style.TEXT)
             hot = self._hover_port == ("in", strip) or self._drag == strip
             painter.setPen(QPen(QColor(style.TEAL if hot else style.LINE_HI), 2))
             painter.setBrush(QColor(style.TEAL if hot else style.SURFACE_2))
@@ -367,8 +419,6 @@ class PatchbayWidget(QWidget):
 
         for index, output in enumerate(self._outputs):
             x, y = geo.out_port(index)
-            self._draw_text(painter, x + 16, y, f"Sortie {output.title}", right=False, bold=True,
-                            width=int(pm.PATCH_WIDTH - x - 20))
             hot = self._hover_port == ("out", index)
             accent = QColor(style.BLUE_SOFT if output.kind == "B" else style.TEAL)
             pen = QPen(accent, 2)
@@ -378,6 +428,10 @@ class PatchbayWidget(QWidget):
             painter.setPen(pen)
             painter.setBrush(accent if hot else QColor(style.SURFACE_2))
             painter.drawEllipse(QPointF(x, y), radius, radius)
+            name, detail = self._output_caption(output, per_output.get(index, 0))
+            room = int(geo.width - (x + 16) - 6)
+            self._draw_text(painter, x + 16, y - 8, name, right=False, bold=True, width=room)
+            self._draw_text(painter, x + 16, y + 8, detail, right=False, width=room, color=style.DIM, size=11)
 
         if self._drag is not None and self._cursor is not None:
             pen = QPen(QColor(style.TEAL), 2)

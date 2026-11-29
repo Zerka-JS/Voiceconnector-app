@@ -2,8 +2,9 @@
 Écran principal de VoiceConnector, branché sur les moteurs.
 
 Il remplace la console comme écran d'accueil : en-tête (logo, état, presets, redémarrage du moteur,
-MUTE TOUT) et onglets (Tableau de bord, Patchbay, Mixeur, Matrice, Effets, Paramètres) avec les chiffres
-du moment. Le journal des actions est sur le tableau de bord. La console d'origine n'est plus affichée :
+MUTE TOUT) et trois onglets (Patchbay, Effets, Paramètres) avec les chiffres du moment. Le PATCHBAY est le
+corps de l'écran : il fusionne l'ancien tableau de bord, le mixeur et la matrice (tranches à gauche, câbles
+au milieu, sorties à droite, effets et journal en colonne latérale). La console d'origine n'est plus affichée :
 elle tourne en arrière-plan et pilote les moteurs ; ses réglages détaillés restent dans la fenêtre
 « Réglages ».
 
@@ -20,8 +21,8 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, QTimer, Qt
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPixmap, QRadialGradient
+from PySide6.QtCore import QPoint, QPointF, QRectF, QTimer, QUrl, Qt
+from PySide6.QtGui import QColor, QDesktopServices, QLinearGradient, QPainter, QPixmap, QRadialGradient
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                                QPushButton, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
@@ -42,8 +43,6 @@ LOGO_HEIGHT = 38
 STATUS_TEXT_WIDTH = 220        # au-delà, le texte d'état est raccourci (la bulle d'aide garde tout)
 IMAGE_MAX_SIDE = 2560          # une image plus grande est réduite une fois pour toutes (redessin plus rapide)
 TOP_SHADE_HEIGHT = 170         # voile sombre sous l'en-tête d'une image : le texte reste lisible
-BRAND_HTML = (f'<span style="color:{style.BLUE_SOFT}">VOICE</span>'
-              f'<span style="color:{style.TEAL}; font-weight:500">CONNECTOR</span>')
 
 
 def _logo_file() -> str:
@@ -90,22 +89,19 @@ class PulseView(QWidget):
         root.setSpacing(0)
         root.addWidget(self._build_header())
 
-        self.dash = pages.DashboardPage(self)
         self.patch = pages.PatchbayPage(self)
-        self.mixer = pages.MixerPage(self)
-        self.matrix = pages.MatrixPage(self)
         self.effects = pages.EffectsPage(self)
         self.settings = pulse_settings.SettingsPage(self)
         self.stack = QStackedWidget()
         self.pages: dict[str, QWidget] = {
-            pm.TAB_DASH: self.dash, pm.TAB_PATCH: self.patch, pm.TAB_MIX: self.mixer,
-            pm.TAB_MATRIX: self.matrix, pm.TAB_FX: self.effects, pm.TAB_SETTINGS: self.settings}
+            pm.TAB_PATCH: self.patch, pm.TAB_FX: self.effects, pm.TAB_SETTINGS: self.settings}
         for page in self.pages.values():
             self._skin(page)
             self.stack.addWidget(page)
         root.addWidget(self.stack, 1)
-        self._panels: list[pages.Page] = [self.dash, self.patch, self.mixer, self.matrix, self.effects,
-                                          self.settings]
+        self._panels: list[pages.Page] = [self.patch, self.effects, self.settings]
+        self.apply_accent()
+        self.apply_layout()
 
         saved = self._section().get("tab")
         self.show_tab(saved if isinstance(saved, str) else pm.DEFAULT_TAB, remember=False)
@@ -153,6 +149,40 @@ class PulseView(QWidget):
             for widget in self._skinned:
                 widget.setStyleSheet(sheet)
         self.update()
+
+    # ----------------------------------------------------- accent et affichage
+    def accent_key(self) -> str:
+        return pm.accent_by_key(self._section().get("accent")).key
+
+    def apply_accent(self) -> None:
+        """Pose la couleur d'accent de la config sur tous les écrans (feuilles de style, logo, câbles)."""
+        style.set_accent(self._section().get("accent", pm.DEFAULT_ACCENT))
+        sheet = style.stylesheet(self._opacity)
+        for widget in self._skinned:
+            widget.setStyleSheet(sheet)
+        self.brand_label.setText(style.brand_html())
+        for widget in self.findChildren(QWidget):      # les widgets peints à la main relisent les couleurs
+            widget.update()
+        self.update()
+
+    def set_accent(self, key: str) -> None:
+        accent = pm.accent_by_key(key)
+        self._section()["accent"] = accent.key
+        self._w._save_config()
+        self.apply_accent()
+        self.log(f"Couleur d'accent : {accent.name}")
+
+    def layout_flag(self, key: str) -> bool:
+        """« show_effects » ou « show_log » : colonne latérale du patchbay (affichée par défaut)."""
+        return bool(self._section().get(key, True))
+
+    def apply_layout(self) -> None:
+        self.patch.set_side(self.layout_flag("show_effects"), self.layout_flag("show_log"))
+
+    def set_layout_flag(self, key: str, on: bool) -> None:
+        self._section()[key] = bool(on)
+        self._w._save_config()
+        self.apply_layout()
 
     def has_wallpaper(self) -> bool:
         return self._image is not None
@@ -227,9 +257,9 @@ class PulseView(QWidget):
             top.addWidget(picture)
         brand = QVBoxLayout()
         brand.setSpacing(0)
-        brand_label = pages.make_label(BRAND_HTML, kind="brand")
-        brand_label.setTextFormat(Qt.TextFormat.RichText)
-        brand.addWidget(brand_label)
+        self.brand_label = pages.make_label(style.brand_html(), kind="brand")
+        self.brand_label.setTextFormat(Qt.TextFormat.RichText)
+        brand.addWidget(self.brand_label)
         brand.addWidget(pages.make_label("VOICE & AUDIO CONNECTIVITY", kind="caption"))
         top.addLayout(brand)
         top.addStretch(1)
@@ -315,12 +345,11 @@ class PulseView(QWidget):
             master_title="CASQUE")
         for panel in self._panels:
             panel.rebuild(self.ctx)
-        for tab in pm.ROUTING_TABS:
-            self._tab_buttons[tab].setVisible(routing)
+        self._tab_buttons[pm.TAB_PATCH].setText(pm.main_tab_label(routing))
         for widget in self.preset_widgets:          # en mode autonome apply_state ne fait rien : pas de presets
             widget.setVisible(not self._w._standalone)
         self.restart_button.setVisible(self.can_restart())
-        if pm.usable_tab(self._tab, routing) != self._tab:
+        if pm.usable_tab(self._tab) != self._tab:
             self.show_tab(pm.DEFAULT_TAB, remember=False)
         if self._w._params is not None:
             self.on_params(self._w._params)
@@ -342,7 +371,7 @@ class PulseView(QWidget):
 
     def on_tracks(self, tracks: list) -> None:
         self._tracks = list(tracks)
-        for panel in (self.dash.effects, self.effects.panel):
+        for panel in (self.patch.effects, self.effects.panel):
             panel.set_tracks(self._tracks, self.ctx.names, self._w._reaper_ok)
 
     def on_project(self, path: str) -> None:
@@ -357,7 +386,7 @@ class PulseView(QWidget):
             text = "Projet vierge" if path and is_blank_project(path) else (Path(path).stem if path else "…")
             tip = path or "(en attente de REAPER)"
         self._project = (text, tip)
-        for panel in (self.dash.effects, self.effects.panel):
+        for panel in (self.patch.effects, self.effects.panel):
             panel.set_project(text, tip)
         self.settings.set_project(text, tip)
 
@@ -393,7 +422,7 @@ class PulseView(QWidget):
         return self._tab
 
     def show_tab(self, tab: str, remember: bool = True) -> None:
-        tab = pm.usable_tab(tab, self.ctx.routing)
+        tab = pm.usable_tab(tab)
         self._tab = tab
         self.stack.setCurrentWidget(self.pages[tab])
         self._tab_buttons[tab].setChecked(True)
@@ -408,7 +437,7 @@ class PulseView(QWidget):
         self.log_model.clear()
 
     def _show_log(self) -> None:
-        self.dash.show_log(self.log_model.text())
+        self.patch.show_log(self.log_model.text())
 
     # --------------------------------------------------- commandes vers les moteurs
     def _name(self, index: int) -> str:
@@ -507,6 +536,41 @@ class PulseView(QWidget):
         target[key] = value
         self._w._save_config()
         self.log(f"Réglage : {section}.{key} = {value}")
+
+    def set_ui_option(self, key: str, value) -> None:
+        """Un réglage d'affichage de la fenêtre (musique en cours…) : enregistré et appliqué tout de suite."""
+        self._cfg.setdefault("ui", {})[key] = value
+        self._w._save_config()
+        self._w.apply_appearance()
+
+    def set_engine_option(self, section: str, key: str, value) -> None:
+        """Une option des moteurs (insert automatique, piste REAPER…) : enregistrée, puis les effets sont
+        recalculés comme le fait la fenêtre des réglages complets."""
+        self.set_option(section, key, value)
+        self._w._on_tracks(self._w._tracks)
+
+    def buffer_samples(self) -> int:
+        try:
+            return int(self.get_option("voicemeeter", "buffer", 0) or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    def apply_buffer(self, samples: int) -> None:
+        """Taille du tampon audio de Voicemeeter (0 : ne pas la modifier)."""
+        samples = max(0, int(samples))
+        self._cfg.setdefault("voicemeeter", {})["buffer"] = samples
+        self._w._save_config()
+        setter = getattr(self._vm, "set_buffering", None)
+        if samples and callable(setter):
+            setter(samples)
+            self.log(f"Tampon audio = {samples} échantillons (le moteur redémarre)")
+        else:
+            self.log("Tampon audio : inchangé" if not samples else "Tampon audio : indisponible dans ce mode")
+        self._w._on_tracks(self._w._tracks)
+
+    def open_data_folder(self) -> None:
+        """Le dossier de VoiceConnector (config, fond d'écran, journaux), dans l'explorateur."""
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(config.app_data_dir())))
 
     def reset_window(self) -> None:
         self._w.reset_window_size()
@@ -778,9 +842,9 @@ class PulseView(QWidget):
                  pm.item("Vider le journal", "clear_log"),
                  pm.SEP,
                  pm.header("ALLER À")]
-        for tab, label in pm.TABS:
-            if tab not in pm.ROUTING_TABS or self.ctx.routing:
-                items.append(pm.item(label.capitalize(), f"tab:{tab}", checked=tab == self._tab))
+        for tab, _label in pm.TABS:
+            items.append(pm.item(pm.tab_label(tab, self.ctx.routing).capitalize(), f"tab:{tab}",
+                                 checked=tab == self._tab))
         key = pw.run_menu(self, items, event.globalPos())
         event.accept()
         if not key:

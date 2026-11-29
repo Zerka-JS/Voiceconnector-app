@@ -899,14 +899,12 @@ def _selftest_pulse(report: list[str], window: MainWindow, pump, capture, image:
     problems: list[str] = []
     try:
         for tab, _label in pm.TABS:
-            if tab in pm.ROUTING_TABS and not pulse.ctx.routing:
-                continue
             pulse.show_tab(tab, remember=False)
             pump(0.3)
             if pulse.current_tab() != tab:
                 problems.append(f"Écran principal : onglet « {tab} » non affiché")
             capture(image.with_name(f"{image.stem}_pulse_{tab}{image.suffix}"), window)
-        pulse.show_tab(pm.TAB_MIX, remember=False)
+        pulse.show_tab(pm.TAB_PATCH, remember=False)
         was = window._params.strips[0].mute if window._params is not None else None
         pulse.set_mute(0, not bool(was))
         pump(0.3)

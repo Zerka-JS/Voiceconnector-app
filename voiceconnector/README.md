@@ -104,25 +104,36 @@ Si l'écran principal ne peut pas se construire, VoiceConnector affiche la conso
 ## Écran principal
 
 L'écran principal est aux couleurs de VoiceConnector (bleu nuit, accents bleu → turquoise comme le logo,
-cartes arrondies, police Inter) et branché sur les moteurs. Onglets : **TABLEAU DE BORD** (entrées, effets, journal),
-**PATCHBAY** (on tire un câble d'une entrée vers une sortie ; un clic sur un câble le coupe), **MIXEUR**,
-**MATRICE**, **EFFETS** et **PARAMÈTRES**. Menu contextuel (clic droit) sur une entrée, un câble ou une sortie ;
-bouton **PRESETS** (rappeler, enregistrer l'état actuel, supprimer) ; bouton REDÉMARRER ; MUTE TOUT. Les chiffres du
-moment (entrées, sorties, câbles, entrées muettes) sont à droite des onglets ; il n'y a pas de barre en bas : le
-journal des actions est sur le tableau de bord.
-En mode autonome (sans Voicemeeter), Patchbay et Matrice disparaissent (pas de bus) ainsi que les presets.
+cartes arrondies, police Inter) et branché sur les moteurs. Trois onglets : **PATCHBAY**, **EFFETS** et
+**PARAMÈTRES**. Le **PATCHBAY** est le corps de l'écran et réunit l'ancien tableau de bord, le mixeur et la matrice :
+- à gauche, une ligne de mixage par entrée (nom, dB, Muet, Solo, VU-mètre, curseur de gain) et la ligne du casque ;
+- au milieu, le patchbay : chaque port d'entrée est à la hauteur de sa ligne ; on tire un câble vers une sortie,
+  un clic sur un câble le coupe, le clic droit ouvre le menu de l'entrée, du câble ou de la sortie ;
+- sous le patchbay, les réglages fins de l'entrée sélectionnée (clic sur sa ligne) : envois vers les sorties,
+  panoramique, compresseur et gate ;
+- à droite, les effets de chaque entrée et le journal des actions (colonnes masquables dans les paramètres).
 
-L'onglet **PARAMÈTRES** règle l'application entière, par catégorie :
-- **Application** : réduire dans la zone de notification, taille compacte de la fenêtre, mises à jour
+En-tête : bouton **PRESETS** (rappeler, enregistrer l'état actuel, supprimer), REDÉMARRER, MUTE TOUT ; les chiffres du
+moment (entrées, sorties, câbles, entrées muettes) sont à droite des onglets. Pas de barre en bas.
+En mode autonome (sans Voicemeeter), il n'y a ni câbles ni envois ni presets : l'onglet s'appelle **CONSOLE** et ne
+garde que les lignes de mixage.
+
+L'onglet **PARAMÈTRES** tient sur une seule page : les catégories de gauche font défiler jusqu'à leurs cartes, et la
+**recherche** en haut filtre les réglages en direct (sans accents ni majuscules) :
+- **Général** : réduire dans la zone de notification, musique en cours, taille compacte de la fenêtre, mises à jour
   (au démarrage, recherche immédiate), version ;
-- **Apparence** : **fond d'écran** (*Choisir une image…*, aperçu, *Retirer*), assombrissement de l'image et opacité
-  des panneaux (baisse-la pour voir l'image à travers les cartes). Au premier fond choisi, les panneaux passent à
+- **Apparence** : **couleur d'accent** (Océan, Violet, Émeraude, Coucher de soleil, Rose : onglets, boutons, câbles,
+  logo), affichage des effets et du journal à droite du patchbay, **fond d'écran** (*Choisir une image…*, aperçu,
+  *Retirer*), assombrissement de l'image et opacité des panneaux. Au premier fond choisi, les panneaux passent à
   78 % d'opacité. Mêmes réglages et même fichier que dans la fenêtre « Réglages » (`ui.background_image`,
-  `ui.background_darkness`, `ui.panel_opacity`) ;
-- **Audio** : état du moteur et redémarrage, mode et logiciel suivi, tampon et périphériques, projet d'effets ;
-- **Entrées** : le nom de chaque entrée (repris dans le mixeur, REAPER et Voicemeeter) ;
+  `ui.background_darkness`, `ui.panel_opacity`) ; l'accent et l'affichage sont dans `pulse.accent`,
+  `pulse.show_effects`, `pulse.show_log` ;
+- **Audio** : état du moteur et redémarrage, **tampon audio** (latence, 512 / 256 / 128 échantillons), options des
+  moteurs (insert automatique, pistes REAPER, fermeture de Voicemeeter), projet d'effets, mode et périphériques ;
+- **Entrées** : le nom de chaque entrée (repris dans le patchbay, REAPER et Voicemeeter) ;
 - **Studio & musique** : ouvrir la fenêtre Studio, activer le Mode musical ;
-- **Avancé** : apparence, couleurs, canaux et tous les réglages détaillés (fenêtre « Réglages »).
+- **Avancé** : apparence, couleurs, canaux et tous les réglages détaillés (fenêtre « Réglages »), dossier de données
+  (configuration, fond d'écran, journaux).
 
 La console d'origine n'a plus d'onglet : elle tourne en arrière-plan et pilote les moteurs.
 `--ui console` la réaffiche à la place de l'écran principal, `--ui pulse` revient à l'écran principal (le choix est

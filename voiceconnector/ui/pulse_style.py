@@ -11,6 +11,9 @@ carte.
 
 Les cartes, champs et boutons ont une opacité réglable (`stylesheet(opacity)`) : avec un fond d'écran, on
 baisse l'opacité des panneaux pour voir l'image à travers (réglage « Opacité des panneaux »).
+
+La couleur d'accent (bleu → turquoise par défaut) se change à chaud avec `set_accent` : les modules lisent
+`style.TEAL`, `style.BLUE`… au moment de dessiner, et `stylesheet()` les relit à chaque appel.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ from pathlib import Path
 from PySide6.QtGui import QFont
 
 from core import config
+from core import pulse_model as pm
 
 # --- palette -----------------------------------------------------------------------------------
 BG = "#0a111f"             # fond de la fenêtre
@@ -43,8 +47,31 @@ ON_ACCENT = "#04141f"      # texte posé sur un fond turquoise ou ambre
 # Anciens noms, gardés pour les modules qui les importent encore
 BLACK, WHITE, FAINT, HOVER_BG = BG, TEXT, LINE, SURFACE_3
 
-GRADIENT = f"qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {BLUE}, stop:1 {TEAL})"
-GRADIENT_UP = f"qlineargradient(x1:0, y1:1, x2:0, y2:0, stop:0 {BLUE}, stop:1 {TEAL})"
+
+def _gradient(horizontal: bool) -> str:
+    axis = "x1:0, y1:0, x2:1, y2:0" if horizontal else "x1:0, y1:1, x2:0, y2:0"
+    return f"qlineargradient({axis}, stop:0 {BLUE}, stop:1 {TEAL})"
+
+
+GRADIENT = _gradient(True)
+GRADIENT_UP = _gradient(False)
+
+
+def set_accent(key: str) -> pm.Accent:
+    """Change la couleur d'accent (clé de `pm.ACCENTS` ; une clé inconnue donne l'accent d'origine).
+    Les feuilles de style déjà posées gardent l'ancienne : l'appelant les refait avec `stylesheet()`."""
+    global BLUE, BLUE_SOFT, TEAL, GRADIENT, GRADIENT_UP
+    accent = pm.accent_by_key(key)
+    BLUE, BLUE_SOFT, TEAL = accent.blue, accent.soft, accent.teal
+    GRADIENT, GRADIENT_UP = _gradient(True), _gradient(False)
+    return accent
+
+
+def brand_html() -> str:
+    """Le nom « VOICECONNECTOR » aux couleurs de l'accent en cours."""
+    return (f'<span style="color:{BLUE_SOFT}">VOICE</span>'
+            f'<span style="color:{TEAL}; font-weight:500">CONNECTOR</span>')
+
 
 # --- polices -----------------------------------------------------------------------------------
 UI_FAMILIES = ("Inter", "Segoe UI", "DejaVu Sans")
@@ -103,6 +130,8 @@ QWidget {{
 QLabel {{ background: transparent; }}
 QLabel[dim="true"] {{ color: {DIM}; }}
 QLabel[kind="title"] {{ font-weight: 600; }}
+QLabel[kind="title"][virtual="true"] {{ color: {DIM}; font-style: italic; }}
+QLabel[kind="h1"] {{ font-weight: 700; font-size: 18px; color: {TEXT}; }}
 QLabel[kind="heading"] {{ font-weight: 600; font-size: 13px; color: {TEXT}; }}
 QLabel[kind="caption"] {{ color: {DIM}; font-size: 11px; font-weight: 600; }}
 QLabel[kind="brand"] {{ font-size: 21px; font-weight: 700; }}
@@ -119,8 +148,9 @@ QFrame[kind="col"] QLabel, QFrame[kind="box"] QLabel, QFrame[kind="chan"] QLabel
 QFrame[kind="col"] QLabel[kind="preview"], QFrame[kind="box"] QLabel[kind="preview"] {{
     background: {TRACK}; border: 1px solid {LINE_HI}; border-radius: 10px; color: {DIM}; font-size: 11px;
 }}
-QFrame[kind="row"] {{ background: {ROW}; border: none; border-radius: 10px; }}
+QFrame[kind="row"] {{ background: {ROW}; border: 1px solid transparent; border-radius: 10px; }}
 QFrame[kind="row"]:hover {{ background: {SURFACE_3}; }}
+QFrame[kind="row"][selected="true"] {{ border: 1px solid {TEAL}; }}
 QFrame[kind="row"] QLabel {{ border: none; }}
 QFrame[kind="seg"] {{ background: {CARD}; border: 1px solid {LINE}; border-radius: 14px; }}
 QFrame[kind="pill"] {{ background: {CARD}; border: 1px solid {LINE}; border-radius: 17px; }}
@@ -152,6 +182,7 @@ QPushButton[kind="nav"] {{
 }}
 QPushButton[kind="nav"]:hover {{ color: {TEXT}; background: {SURFACE_2}; }}
 QPushButton[kind="nav"]:checked {{ background: {GRADIENT}; color: #ffffff; }}
+QPushButton[kind="nav"][dim="true"] {{ color: {DISABLED}; }}
 
 QPushButton[kind="tiny"] {{
     min-width: 18px; min-height: 20px; max-height: 20px; padding: 0 6px; font-size: 11px; border-radius: 6px;
@@ -266,5 +297,3 @@ QMenu::separator {{ height: 1px; background: {LINE}; margin: 5px 8px; }}
 QToolTip {{ background: {SURFACE_2}; color: {TEXT}; border: 1px solid {LINE_HI}; padding: 4px 6px; }}
 """
 
-
-STYLESHEET = stylesheet()

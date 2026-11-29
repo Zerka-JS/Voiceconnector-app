@@ -21,17 +21,20 @@ def params(*routes_per_strip, mute=()):
 
 
 # ---------------------------------------------------------------- onglets
-def test_tabs_are_unique_and_routing_tabs_need_routing():
-    assert len(set(pm.TAB_IDS)) == len(pm.TAB_IDS) == 6
-    assert pm.usable_tab("patch", routing=True) == "patch"
-    assert pm.usable_tab("patch", routing=False) == pm.DEFAULT_TAB
-    assert pm.usable_tab("matrix", routing=False) == pm.DEFAULT_TAB
-    assert pm.usable_tab("mix", routing=False) == "mix"
-    assert pm.usable_tab("settings", routing=False) == "settings"
-    assert pm.usable_tab("console", routing=True) == pm.DEFAULT_TAB      # l'ancien onglet Console n'existe plus
-    assert pm.usable_tab("inconnu", routing=True) == pm.DEFAULT_TAB
-    assert pm.usable_tab(None, routing=True) == pm.DEFAULT_TAB
-    assert pm.tab_label("dash") == "TABLEAU DE BORD" and pm.tab_label("zzz") == "zzz"
+def test_tabs_are_the_patchbay_effects_and_settings():
+    assert pm.TAB_IDS == ("patch", "fx", "settings") and len(set(pm.TAB_IDS)) == 3
+    assert [label for _tab, label in pm.TABS] == ["PATCHBAY", "EFFETS", "PARAMÈTRES"]
+    assert pm.DEFAULT_TAB == pm.TAB_PATCH
+    for tab in pm.TAB_IDS:
+        assert pm.usable_tab(tab) == tab
+    for gone in ("dash", "mix", "matrix", "console", "inconnu", None):    # anciens onglets d'une config déjà enregistrée
+        assert pm.usable_tab(gone) == pm.DEFAULT_TAB
+
+
+def test_main_tab_is_called_console_without_routing():
+    assert pm.main_tab_label(True) == "PATCHBAY" and pm.main_tab_label(False) == "CONSOLE"
+    assert pm.tab_label(pm.TAB_PATCH) == "PATCHBAY" and pm.tab_label(pm.TAB_PATCH, routing=False) == "CONSOLE"
+    assert pm.tab_label(pm.TAB_SETTINGS, routing=False) == "PARAMÈTRES" and pm.tab_label("zzz") == "zzz"
 
 
 # ---------------------------------------------------------------- gains et niveaux
@@ -95,12 +98,29 @@ def test_routes_and_stats():
 # ---------------------------------------------------------------- Patchbay
 def test_patch_geometry_positions():
     g = pm.PatchGeometry(6, 4)
-    assert g.height == 6 * 34 + 30
-    assert g.in_y(0) == 25 and g.in_y(2) == 25 + 68
-    assert g.out_y(0) == 25 and g.out_y(3) == pytest.approx(25 + (g.height - 50))
-    assert pm.PatchGeometry(3, 1).out_y(0) == 25.0              # une seule sortie : en haut
-    assert pm.PatchGeometry(0, 0).height == 34 + 30             # jamais de hauteur nulle
-    assert g.in_port(1) == (270.0, 59.0) and g.out_port(0) == (620.0, 25.0)
+    pitch = pm.PATCH_ROW_H
+    assert g.height == pm.PATCH_HEAD_H + 6 * pitch
+    first = pm.PATCH_HEAD_H + (pitch - pm.PATCH_ROW_GAP) / 2           # milieu de la première ligne de mixage
+    assert g.in_y(0) == first and g.in_y(2) == first + 2 * pitch
+    assert g.out_y(0) == first and g.out_y(3) == pytest.approx(g.in_y(5))   # les sorties couvrent la hauteur des entrées
+    assert pm.PatchGeometry(3, 1).out_y(0) == pytest.approx(pm.PatchGeometry(3, 1).in_y(1))   # une seule : au milieu
+    assert pm.PatchGeometry(0, 0).height == pm.PATCH_HEAD_H + pitch    # jamais de hauteur nulle
+    assert g.in_port(1) == (g.left_x, g.in_y(1)) and g.out_port(0) == (g.right_x, g.out_y(0))
+    assert g.left_x < g.right_x
+
+
+def test_patch_rows_follow_the_mixing_rows():
+    """Les lignes de mixage commencent à `head + i × pas` ; le port est pile au milieu de leur hauteur."""
+    g = pm.PatchGeometry(4, 2)
+    row_h = pm.PATCH_ROW_H - pm.PATCH_ROW_GAP
+    for i in range(4):
+        top = pm.PATCH_HEAD_H + i * pm.PATCH_ROW_H
+        assert g.in_y(i) == pytest.approx(top + row_h / 2)
+
+
+def test_patch_geometry_grows_with_the_width():
+    narrow, wide = pm.PatchGeometry(3, 2), pm.PatchGeometry(3, 2, width=700)
+    assert wide.right_x > narrow.right_x and wide.left_x == narrow.left_x
 
 
 def test_cable_curve_ends_on_ports():
@@ -110,7 +130,7 @@ def test_cable_curve_ends_on_ports():
     assert pm.bezier_point(curve, 0.0) == pytest.approx(g.in_port(1))
     assert pm.bezier_point(curve, 1.0) == pytest.approx(g.out_port(1))
     mid = pm.bezier_point(g.cable(0, 0), 0.5)
-    assert 270 < mid[0] < 620
+    assert g.left_x < mid[0] < g.right_x
 
 
 def test_patch_hit_tests():
@@ -331,3 +351,29 @@ def test_compact_stats_hide_muted_when_none_and_routing_when_absent():
     assert "muette" not in html and "câble" not in html and "sortie" not in html
     assert "<b>3</b> entrées" in html
     assert "muette" in pm.stats_compact_html(pm.Stats(3, 0, 0, 0, 1), routing=False)
+
+
+# ---------------------------------------------------------------- accents et recherche des paramètres
+def test_accents_are_valid_and_unique():
+    keys = [accent.key for accent in pm.ACCENTS]
+    assert len(set(keys)) == len(keys) >= 4 and pm.DEFAULT_ACCENT in keys
+    for accent in pm.ACCENTS:
+        for colour in (accent.blue, accent.soft, accent.teal):
+            assert len(colour) == 7 and colour.startswith("#") and int(colour[1:], 16) >= 0
+        assert accent.name
+
+
+def test_accent_lookup_falls_back_to_the_default():
+    assert pm.accent_by_key("violet").key == "violet"
+    for bad in ("inconnu", "", None, 3, ["x"]):
+        assert pm.accent_by_key(bad).key == pm.DEFAULT_ACCENT
+
+
+def test_setting_search_ignores_case_and_accents_and_needs_every_word():
+    assert pm.setting_matches("", "n'importe quoi") and pm.setting_matches(None, "x")
+    assert pm.setting_matches("TAMPON", "Tampon audio")
+    assert pm.setting_matches("reduire", "Réduire dans la zone de notification")
+    assert pm.setting_matches("zone notif", "Réduire dans la zone de notification")
+    assert not pm.setting_matches("zone latence", "Réduire dans la zone de notification")
+    assert pm.setting_matches("latence", "Tampon audio", "buffer latence")       # n'importe lequel des textes
+    assert not pm.setting_matches("tampon", "Fond d'écran")

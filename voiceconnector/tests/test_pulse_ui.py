@@ -44,6 +44,8 @@ def test_pulse_is_the_central_widget_and_settings_is_a_tab(pulse):
     assert window.centralWidget() is view
     assert view.pages[pm.TAB_SETTINGS] is view.settings
     assert "console" not in view.pages                  # la console d'origine n'a plus d'onglet
+    assert list(view.pages) == [pm.TAB_PATCH, pm.TAB_FX, pm.TAB_SETTINGS]    # plus de mixeur ni de matrice
+    assert not any(hasattr(view, name) for name in ("dash", "mixer", "matrix"))
     assert window.background.parent() is None           # elle tourne en arrière-plan, sans être affichée
 
 
@@ -70,10 +72,11 @@ def test_every_tab_shows_and_is_remembered(pulse, qapp):
     assert window._cfg["pulse"]["tab"] == pm.TAB_SETTINGS
 
 
-def test_unknown_tab_falls_back_to_the_dashboard(pulse):
+def test_unknown_or_removed_tab_falls_back_to_the_patchbay(pulse):
     view, _window, _vm = pulse
-    view.show_tab("n'importe quoi")
-    assert view.current_tab() == pm.DEFAULT_TAB
+    for old in ("n'importe quoi", "dash", "mix", "matrix"):      # y compris les onglets d'une ancienne config
+        view.show_tab(old)
+        assert view.current_tab() == pm.TAB_PATCH
 
 
 def test_hidden_console_still_drives_the_engine(pulse, qapp):
@@ -85,42 +88,40 @@ def test_hidden_console_still_drives_the_engine(pulse, qapp):
     assert strip_of(vm, 0).mute == window.strips[0].mute.isChecked()
 
 
-def test_pages_have_one_row_per_strip(pulse):
+def test_patchbay_has_one_row_per_strip(pulse):
     view, window, _vm = pulse
     count = len(window.strips)
     assert count > 0
-    assert len(view.mixer.channels) == count
-    assert len(view.dash.rows) == count
-    assert len(view.matrix.dots) == count
+    assert len(view.patch.rows) == count
+    assert view.patch.patch.geo.inputs == count
+    assert len(view.settings._name_edits) == count
 
 
 # --------------------------------------------------------------------------- #
 # Commandes
 # --------------------------------------------------------------------------- #
-def test_mute_button_reaches_the_engine_and_every_page(pulse, qapp):
+def test_mute_button_reaches_the_engine(pulse, qapp):
     view, _window, vm = pulse
     before = strip_of(vm, 1).mute
-    view.show_tab(pm.TAB_MIX)
-    view.mixer.channels[1].controls.mute.click()
+    view.patch.rows[1].controls.mute.click()
     pump(qapp, 0.1)
     assert strip_of(vm, 1).mute is (not before)
-    assert view.dash.rows[1].controls.mute.isChecked() is (not before)
-    view.dash.rows[1].controls.mute.click()
+    assert view.patch.rows[1].controls.mute.isChecked() is (not before)
+    view.patch.rows[1].controls.mute.click()
     pump(qapp, 0.1)
     assert strip_of(vm, 1).mute is before
-    assert view.mixer.channels[1].controls.mute.isChecked() is before
 
 
 def test_slider_sets_the_gain_and_engine_changes_move_the_slider(pulse, qapp):
     view, _window, vm = pulse
-    controls = view.mixer.channels[0].controls
+    controls = view.patch.rows[0].controls
     controls.slider.setValue(pm.gain_to_slider(-12.0))
     pump(qapp, 0.1)
     assert strip_of(vm, 0).gain == pytest.approx(-12.0, abs=0.2)
     vm.set_gain(0, -3.0)
     pump(qapp, 0.1)
     assert pm.slider_to_gain(controls.slider.value()) == pytest.approx(-3.0, abs=0.2)
-    assert view.dash.rows[0].controls.db_label.text() == pm.format_db(-3.0)
+    assert controls.db_label.text() == pm.format_db(-3.0)
 
 
 def test_engine_sync_does_not_send_commands_back(pulse, qapp):
@@ -133,37 +134,35 @@ def test_engine_sync_does_not_send_commands_back(pulse, qapp):
     assert sent == []
 
 
-def test_route_buttons_and_matrix_agree(pulse, qapp):
+def test_inspector_route_buttons_and_cables_agree(pulse, qapp):
     view, _window, vm = pulse
     assert view.ctx.routing and view.ctx.outputs
+    view.patch.select(0)
+    button = view.patch.inspector._routes[0]
     before = bool(strip_of(vm, 0).routes[0])
-    view.show_tab(pm.TAB_MATRIX)
-    view.matrix.dots[0][0].click()
+    button.click()
     pump(qapp, 0.1)
     assert bool(strip_of(vm, 0).routes[0]) is (not before)
-    assert view.mixer.channels[0].controls.routes[0].isChecked() is (not before)
-    assert view.dash.rows[0].controls.routes[0].isChecked() is (not before)
-    view.mixer.channels[0].controls.routes[0].click()
+    assert ((0, 0) in view.patch.patch.routes()) is (not before)       # le câble apparaît (ou disparaît) sur le patchbay
+    view.set_route(0, 0, before)
     pump(qapp, 0.1)
-    assert bool(strip_of(vm, 0).routes[0]) is before
-    assert view.matrix.dots[0][0].isChecked() is before
+    assert button.isChecked() is before
 
 
 def test_solo_mutes_the_others(pulse, qapp):
     view, window, vm = pulse
-    view.show_tab(pm.TAB_MIX)
-    view.mixer.channels[2].controls.solo.click()
+    view.patch.rows[2].controls.solo.click()
     pump(qapp, 0.1)
     assert window.strips[2].solo.isChecked()
     assert [strip_of(vm, i).mute for i in range(len(window.strips))] == [i != 2 for i in range(len(window.strips))]
-    view.mixer.channels[2].controls.solo.click()
+    view.patch.rows[2].controls.solo.click()
     pump(qapp, 0.1)
     assert not window.strips[2].solo.isChecked()
 
 
 def test_headphone_slider_drives_the_engine(pulse, qapp):
     view, _window, vm = pulse
-    master = view.mixer.master.controls
+    master = view.patch.master.controls
     master.slider.setValue(pm.gain_to_slider(-9.0))
     pump(qapp, 0.1)
     assert vm._headphone == pytest.approx(-9.0, abs=0.2)
@@ -386,10 +385,10 @@ def test_actions_are_logged_and_the_log_can_be_cleared(pulse, qapp):
     view, _window, _vm = pulse
     view.set_mute(0, True)
     pump(qapp, 0.3)
-    assert "muet" in view.dash.log_view.toPlainText()
+    assert "muet" in view.patch.log_view.toPlainText()
     view.clear_log()
     pump(qapp, 0.3)
-    assert "muet" not in view.dash.log_view.toPlainText()
+    assert "muet" not in view.patch.log_view.toPlainText()
 
 
 def test_stats_bar_follows_the_routes(pulse, qapp):
@@ -415,8 +414,10 @@ def test_rename_reaches_every_page(pulse):
     view, _window, _vm = pulse
     view.on_renamed(0, "Studio")
     assert view.ctx.names[0] == "Studio"
-    assert view.mixer.channels[0].name_label.text()
-    assert view.matrix._name_labels[0].text() == "Studio"
+    assert "Studio" in view.patch.rows[0].name_label.toolTip()
+    assert view.patch.patch._names[0] == "Studio"
+    view.patch.select(0)
+    assert view.patch.inspector.title.text() == "Studio"
 
 
 def test_rebuild_twice_does_not_crash_or_leak_pages(pulse, qapp):
@@ -424,7 +425,8 @@ def test_rebuild_twice_does_not_crash_or_leak_pages(pulse, qapp):
     for _ in range(3):
         view.rebuild()
         pump(qapp, 0.05)
-    assert len(view.mixer.channels) == len(view.dash.rows)
+    assert len(view.patch.rows) == len(view.ctx.names)
+    assert view.patch.master is not None
 
 
 def test_a_failing_pulse_hook_never_breaks_the_console(pulse, qapp, monkeypatch):
@@ -446,11 +448,13 @@ def test_standalone_engine_hides_the_presets(pulse, qapp):
     view.rebuild()
     pump(qapp, 0.1)
     assert not view.presets_button.isVisible()
-    assert view.dash.engine_title.text() == "AUDIO WINDOWS"
+    assert view.patch.engine_title.text() == "AUDIO WINDOWS"
+    assert view._tab_buttons[pm.TAB_PATCH].text() == "CONSOLE"      # plus de câbles : une console de mixage
     window._standalone = False
     view.rebuild()
     pump(qapp, 0.1)
     assert view.presets_button.isVisible()
+    assert view._tab_buttons[pm.TAB_PATCH].text() == "PATCHBAY"
 
 
 def test_broken_pulse_view_falls_back_to_the_console(qapp, pulse_cfg, monkeypatch):
@@ -554,7 +558,7 @@ def test_choosing_a_first_wallpaper_makes_panels_translucent(pulse, picture):
     assert window._cfg["ui"]["panel_opacity"] == pytest.approx(0.78)
     view.set_look("panel_opacity", 0.55)
     assert window._cfg["ui"]["panel_opacity"] == pytest.approx(0.55)
-    assert "rgba(16, 26, 46, 140)" in view.dash.styleSheet()        # cartes à 55 %
+    assert "rgba(16, 26, 46, 140)" in view.patch.styleSheet()        # cartes à 55 %
 
 
 def test_unreadable_image_is_refused_and_changes_nothing(pulse, tmp_path):
@@ -601,37 +605,135 @@ def test_wallpaper_chosen_in_the_full_settings_reaches_the_screen(pulse, qapp, p
 
 
 # --------------------------------------------------------------------------- #
-# Mise en page : matrice et mixeur
+# Mise en page fusionnée : lignes de mixage et patchbay
 # --------------------------------------------------------------------------- #
-def test_matrix_headers_and_cells_line_up(pulse, qapp):
-    view, _window, _vm = pulse
-    view.show_tab(pm.TAB_MATRIX)
-    pump(qapp, 0.2)
-    first = view.matrix.dots[0]
-    for row in view.matrix.dots:
-        assert [dot.mapTo(view.matrix, QPoint(0, 0)).x() for dot in row] == \
-               [dot.mapTo(view.matrix, QPoint(0, 0)).x() for dot in first]
-    assert len(first) == len(view.ctx.outputs)
-
-
-def test_matrix_dot_still_sends_the_route(pulse, qapp):
-    view, _window, vm = pulse
-    view.show_tab(pm.TAB_MATRIX)
-    pump(qapp, 0.1)
-    before = strip_of(vm, 1).routes[2]
-    view.matrix.dots[1][2].click()
-    pump(qapp, 0.2)
-    assert bool(strip_of(vm, 1).routes[2]) is (not bool(before))
-
-
-def test_mixer_channels_share_the_width_and_the_height(pulse, qapp):
+def test_mixing_rows_line_up_with_the_patchbay_ports(pulse, qapp):
     view, window, _vm = pulse
     window.resize(1500, 900)
-    view.show_tab(pm.TAB_MIX)
+    view.show_tab(pm.TAB_PATCH)
     pump(qapp, 0.3)
-    widths = [channel.width() for channel in view.mixer.channels]
-    heights = {channel.height() for channel in view.mixer.channels}
-    assert max(widths) - min(widths) <= 1 and min(widths) > 104     # elles s'élargissent avec la fenêtre
-    assert len(heights) == 1
-    tops = {channel.controls.mute.mapTo(channel, QPoint(0, 0)).y() for channel in view.mixer.channels}
-    assert len(tops) == 1                                           # Muet / Solo à la même hauteur partout
+    patch = view.patch
+    for index, row in enumerate(patch.rows):
+        top = row.mapTo(patch.board, QPoint(0, 0)).y()
+        middle = top + row.height() / 2
+        assert abs(middle - patch.patch.geo.in_port(index)[1]) <= 1.5     # le port est à hauteur de sa ligne
+
+
+def test_clicking_a_row_selects_it_and_shows_its_settings(pulse, qapp):
+    view, _window, _vm = pulse
+    view.show_tab(pm.TAB_PATCH)
+    pump(qapp, 0.1)
+    QTest.mouseClick(view.patch.rows[2], Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     QPoint(8, 8))
+    assert view.patch.selected() == 2
+    assert view.patch.rows[2].property("selected") is True
+    assert view.patch.rows[0].property("selected") is False
+    assert view.patch.inspector.title.text() == view.ctx.names[2]
+    view.patch.select(99)                                                 # hors limites : ignoré
+    assert view.patch.selected() == 2
+
+
+def test_inspector_pan_comp_gate_reach_the_engine(pulse, qapp):
+    view, window, vm = pulse
+    view.patch.select(0)
+    pump(qapp, 0.1)
+    inspector = view.patch.inspector
+    if inspector.pan.group.isVisible():
+        inspector.pan.slider.setValue(pm.pan_to_slider(0.5))
+        pump(qapp, 0.1)
+        assert "pan" in view.log_model.text()
+    if inspector.comp.group.isVisible():
+        inspector.comp.slider.setValue(pm.knob_to_slider(3.0))
+        pump(qapp, 0.1)
+        assert "compresseur" in view.log_model.text()
+    assert not view.grab().isNull()
+
+
+def test_side_column_can_be_hidden_from_the_settings(pulse, qapp):
+    view, window, _vm = pulse
+    view.show_tab(pm.TAB_PATCH)
+    pump(qapp, 0.1)
+    assert view.patch.log_card.isVisible()
+    view.settings.log_check.setChecked(False)
+    pump(qapp, 0.05)
+    assert window._cfg["pulse"]["show_log"] is False
+    assert not view.patch.log_card.isVisible()
+    view.settings.log_check.setChecked(True)
+    view.settings.effects_check.setChecked(False)
+    pump(qapp, 0.05)
+    assert view.patch.log_card.isVisible() and not view.patch.fx_card.isVisible()
+    view.settings.effects_check.setChecked(True)
+
+
+# --------------------------------------------------------------------------- #
+# Paramètres : recherche, accent, latence
+# --------------------------------------------------------------------------- #
+def test_settings_search_filters_cards_and_headings(pulse, qapp):
+    view, _window, _vm = pulse
+    page = view.settings
+    view.show_tab(pm.TAB_SETTINGS)
+    pump(qapp, 0.1)
+    page.search.setText("tampon")                       # sans accent ni casse : « Tampon audio »
+    pump(qapp, 0.05)
+    assert page.buffer_choice.isVisible()
+    assert not page.tray_check.isVisible()
+    assert page._headings[pulse_settings.SECTION_AUDIO].isVisible()
+    assert not page._headings[pulse_settings.SECTION_APP].isVisible()
+    page.search.setText("zzz-introuvable")
+    pump(qapp, 0.05)
+    assert page.empty_label.isVisible() and "zzz-introuvable" in page.empty_label.text()
+    page.search.setText("")
+    pump(qapp, 0.05)
+    assert page.tray_check.isVisible() and not page.empty_label.isVisible()
+
+
+def test_accent_swatch_recolours_the_whole_screen(pulse):
+    from ui import pulse_style as style
+
+    view, window, _vm = pulse
+    before = style.BLUE
+    try:
+        view.settings.accent_buttons["violet"].click()
+        assert window._cfg["pulse"]["accent"] == "violet"
+        assert style.BLUE == pm.accent_by_key("violet").blue != before
+        assert pm.accent_by_key("violet").teal in view.brand_label.text()
+        assert pm.accent_by_key("violet").blue in view.patch.styleSheet()
+        assert view.settings.accent_buttons["violet"].isChecked()
+    finally:
+        view.set_accent(pm.DEFAULT_ACCENT)
+    assert style.BLUE == pm.accent_by_key(pm.DEFAULT_ACCENT).blue
+
+
+def test_unknown_accent_in_the_config_falls_back(pulse):
+    view, window, _vm = pulse
+    window._cfg["pulse"]["accent"] = "inconnu"
+    view.apply_accent()
+    assert view.accent_key() == pm.DEFAULT_ACCENT
+
+
+def test_buffer_setting_is_saved_and_sent_to_the_engine(pulse):
+    view, window, _vm = pulse
+    index = view.settings.buffer_choice.findData(256)
+    view.settings.buffer_choice.setCurrentIndex(index)
+    view.settings.buffer_apply.click()
+    assert window._cfg["voicemeeter"]["buffer"] == 256
+    assert view.buffer_samples() == 256
+    view.apply_buffer(0)
+    assert view.buffer_samples() == 0
+
+
+def test_engine_option_checkbox_is_written_to_the_config(pulse):
+    view, window, _vm = pulse
+    view.settings.insert_check.setChecked(False)
+    assert window._cfg["voicemeeter"]["manage_insert"] is False
+    view.settings.insert_check.setChecked(True)
+    assert window._cfg["voicemeeter"]["manage_insert"] is True
+
+
+def test_settings_section_buttons_follow_the_page(pulse, qapp):
+    view, _window, _vm = pulse
+    view.show_tab(pm.TAB_SETTINGS)
+    pump(qapp, 0.1)
+    view.settings.show_section(pulse_settings.SECTION_ADVANCED)
+    pump(qapp, 0.1)
+    assert view.settings._buttons[pulse_settings.SECTION_ADVANCED].isChecked()
