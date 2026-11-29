@@ -449,7 +449,7 @@ def test_standalone_engine_hides_the_presets(pulse, qapp):
     pump(qapp, 0.1)
     assert not view.presets_button.isVisible()
     assert view.patch.engine_title.text() == "AUDIO WINDOWS"
-    assert view._tab_buttons[pm.TAB_PATCH].text() == "CONSOLE"      # plus de câbles : une console de mixage
+    assert view._tab_buttons[pm.TAB_PATCH].text() == pm.main_tab_label(view.ctx.routing)
     window._standalone = False
     view.rebuild()
     pump(qapp, 0.1)
@@ -643,7 +643,9 @@ def test_inspector_pan_comp_gate_reach_the_engine(pulse, qapp):
         pump(qapp, 0.1)
         assert "pan" in view.log_model.text()
     if inspector.comp.group.isVisible():
-        inspector.comp.slider.setValue(pm.knob_to_slider(3.0))
+        current = inspector.comp.slider.value()
+        inspector.comp.slider.setValue(pm.knob_to_slider(3.0) if current != pm.knob_to_slider(3.0)
+                                       else pm.knob_to_slider(4.0))      # une valeur différente de l'actuelle
         pump(qapp, 0.1)
         assert "compresseur" in view.log_model.text()
     assert not view.grab().isNull()
